@@ -13,7 +13,11 @@
 // from the render thread, LARECOMP_CAM_PROJ, didn't hold), and the lighting asks for the aspect in between (with the
 // matrix alone, trees came out dark with black specks). 1.8.2's one 16:9 constant (main 0x158afc8, read at
 // 0x7001381c34: rt_aspect_bits) is some other cameras', not the main one's.
+// Narrower windows keep the 16:9 horizontal field of view and gain vertical view: rt_persp_update adjusts the cached
+// half-fovy tangent from the game's authored fovy, not from its previous value. The HUD stays in a centred, undistorted
+// 16:9 band (vulkan/exec.c cbuf_info), rather than moving its sides off a narrower screen.
 // The title and loading screens keep 16:9 with bars (widescreen_present_crop).
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -70,12 +74,13 @@ uint32_t rt_aspect_bits(int site) {
 // sead::PerspectiveProjection::doUpdateMatrix (1.8.2: 0x7000da13f4, tools/patches.py), as it starts building a
 // projection's matrix: a 16:9 one takes the window's shape (mAspect at +0xB0) - the game sets 16:9 again before each
 // rebuild, so this is where the main camera (and its frustum's culling, from that matrix) widens.
-static volatile bool g_widened;  // (rt_persp_update has widened a camera)
+static volatile bool g_widened;  // (rt_persp_update has reshaped a camera)
+static bool g_tall;  // (a narrow view this boot: restore the tangent if the window becomes wide again)
 static bool is_16_9(float a) { return a > 1.7767f && a < 1.7789f; }
-RT_ON_RESET(widescreen_reset) { g_boot_aspect = -1, g_hooked = false, g_widened = false; }  // (Return to start: a new boot)
+RT_ON_RESET(widescreen_reset) { g_boot_aspect = -1, g_hooked = false, g_widened = false, g_tall = false; }  // (Return to start: a new boot)
 void rt_persp_update(uint64_t proj) {
     g_hooked = true;
-    if (!proj || !widescreen_allowed() || g_shape <= 1.001f) return;
+    if (!proj || !widescreen_allowed() || g_shape <= 0 || (fabsf(g_shape - 1.0f) <= 0.001f && !g_tall)) return;
     float *aspect = (float *)(uintptr_t)(proj + 0xB0);
     if (ENV("LARECOMP_LOG_ASPECT")) {  // (each projection rebuilt, once: near, far, fovy, aspect)
         static uint64_t seen[256];
@@ -90,8 +95,16 @@ void rt_persp_update(uint64_t proj) {
                 (unsigned long long)renderer_present_count(), (unsigned long long)proj, p[0], p[1], p[2] * 57.29578f, *aspect);
         }
     }
-    if (!is_16_9(*aspect)) return;
-    *aspect = 16.0f / 9.0f * g_shape;
+    float want = 16.0f / 9.0f * g_shape;
+    // rt_aspect_bits, or an earlier rebuild, may already have set this aspect. The authored fovy stays the source
+    // of the tangent: the game sets the aspect back to 16:9 before rebuilding, but need not set the fovy again.
+    if (!is_16_9(*aspect) && !(g_shape < 1.0f && fabsf(*aspect - want) < 0.001f)) return;
+    *aspect = want;
+    if (g_shape < 1.0f || g_tall) {
+        float fovy = *(const float *)(uintptr_t)(proj + 0xA0);
+        *(float *)(uintptr_t)(proj + 0xAC) = tanf(fovy * 0.5f) / fminf(g_shape, 1.0f);
+        if (g_shape < 1.0f) g_tall = true;
+    }
     g_widened = true;
     static int n;
     if (ENV("LARECOMP_LOG_ASPECT") && n++ < 20) LOG("[widescreen] projection %llx: aspect %.4f\n", (unsigned long long)proj, *aspect);
@@ -102,7 +115,8 @@ void rt_persp_update(uint64_t proj) {
 // aspect agrees with its matrix. The float's bits.
 uint32_t rt_persp_aspect(uint64_t proj) {
     float a = *(const float *)(uintptr_t)(proj + 0xB0);
-    if (widescreen_allowed() && g_shape > 1.001f && is_16_9(a)) a = 16.0f / 9.0f * g_shape;
+    if (widescreen_allowed() && g_shape > 0 && fabsf(g_shape - 1.0f) > 0.001f && is_16_9(a))
+        a = 16.0f / 9.0f * g_shape;
     uint32_t u;
     memcpy(&u, &a, 4);
     return u;
@@ -195,6 +209,7 @@ float widescreen_hud_shift(float x, float y);
 bool widescreen_minimap_at(float w, float h, float *x, float *y, float *r) {
     if (widescreen_hud_top(515.0f, -245.0f) == 0) return false;
     float k = h / 720.0f, lx = 515.0f + (widescreen_ui_centred() ? widescreen_hud_shift(515.0f, -245.0f) : 0), ly = -245.0f + 490.0f;
+    if (widescreen_ui_centred() && g_wide < 1.0f) k = w / 1280.0f;
     *x = w * 0.5f + lx * k, *y = h * 0.5f - ly * k, *r = 105.0f * k;
     return true;
 }
@@ -212,7 +227,7 @@ void widescreen_band_seen(void) {
 // (row: below this y the prompts' row - a pane's centre or a text's origin, widescreen_hud_shift / _text)
 static float hud_shift(float x, float y, float row) {
     extern uint64_t renderer_present_count(void);
-    if (!widescreen_ui_centred() || widescreen_in_menu() || !in_world()) return 0;
+    if (!widescreen_ui_centred() || g_wide <= 1.0f || widescreen_in_menu() || !in_world()) return 0;
     if (band_frame && renderer_present_count() - band_frame <= 3) return 0;
     // A talk's box on screen: nothing moves out. Its ends (+-284) and the name, and its answers (boxes at 450, texts from
     // 352) split from it (#200); and the windows a talk opens - the stable's horse list and its card, the mane and saddle
@@ -234,6 +249,20 @@ static float hud_shift(float x, float y, float row) {
 }
 float widescreen_hud_shift(float x, float y) { return hud_shift(x, y, -316.5f); }       // (a pane's centre, a scissor's)
 float widescreen_hud_shift_text(float x, float y) { return hud_shift(x, y, -290.0f); }  // (a text's origin)
+
+// Narrow output: the reshaped layout camera already fits the HUD in a 16:9 band. A layout with its own 16:9 camera
+// still needs its y row reduced to that band. Keep the minimap's touch-controls move in layout units in both cases.
+// m is a pane's projection followed by its transform, or a text's combined matrix (vulkan/exec.c cbuf_info).
+void widescreen_narrow_ui(float *m, bool pane) {
+    if (!widescreen_ui_centred() || g_wide >= 1.0f) return;
+    if (fabsf(fabsf(m[5] / m[0]) - 16.0f / 9.0f) < 0.01f)
+        for (int i = 4; i < 8; i++) m[i] *= g_wide;
+    float x = pane ? m[19] : m[3] / m[15] * 640.0f;
+    float y = pane ? m[23] : m[7] / m[15] / g_wide * 360.0f;
+    float dy = widescreen_hud_top(x, y);
+    if (pane) m[23] += dy;
+    else for (int i = 0; i < 4; i++) m[4 + i] += dy / 360.0f * g_wide * m[12 + i];
+}
 
 // A talk's box is on screen (in the world): the touch controls give way to it (ui/touch_controls.mm)
 bool widescreen_talk(void) {
@@ -264,12 +293,18 @@ void widescreen_scope_seen(void) {
 }
 
 void widescreen_present_crop(uint64_t frame, double shape, float crop[4], double *vx, double *vy, double *vw, double *vh) {
-    (void)frame, (void)vy, (void)vh;
+    (void)frame;
     crop[0] = crop[1] = 0, crop[2] = crop[3] = 1;
     extern uint64_t renderer_present_count(void);
     bool scope = scope_frame && renderer_present_count() - scope_frame <= 3;
-    if (shape <= 1.001 || !widescreen_allowed() || (!scope && (in_world() || !framepace_on_title()))) return;
-    crop[2] = (float)(1.0 / shape), crop[0] = (1.0f - crop[2]) * 0.5f;
-    double w = *vw / shape;
-    *vx += (*vw - w) * 0.5, *vw = w;
+    if (shape <= 0 || fabs(shape - 1.0) <= 0.001 || !widescreen_allowed() || (!scope && (in_world() || !framepace_on_title()))) return;
+    if (shape < 1.0) {
+        crop[3] = (float)shape, crop[1] = (1.0f - crop[3]) * 0.5f;
+        double h = *vh * shape;
+        *vy += (*vh - h) * 0.5, *vh = h;
+    } else {
+        crop[2] = (float)(1.0 / shape), crop[0] = (1.0f - crop[2]) * 0.5f;
+        double w = *vw / shape;
+        *vx += (*vw - w) * 0.5, *vw = w;
+    }
 }

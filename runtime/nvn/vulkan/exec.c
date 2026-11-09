@@ -4041,6 +4041,19 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 extern void widescreen_talk_seen(void);  // (a talk's box, at 0, -235)
                 widescreen_talk_seen();
             }
+            if (centred && g < 0.999f && (pane || text)) {
+                // Vert+: keep every HUD pane and its text in the same undistorted 16:9 band. The wide-screen moves
+                // below are only horizontal; on a narrow screen they would move the HUD inwards and split its pieces.
+                if (pane && g_cur_fs_hash == 0x3911f651724ed296ull && fabsf(f[19]) < 1.0f &&
+                    fabsf(fabsf(f[23]) - 304.0f) < 1.0f) {
+                    extern void widescreen_scope_seen(void);
+                    widescreen_scope_seen();
+                }
+                extern void widescreen_narrow_ui(float *m, bool pane);
+                VkSpan c = vk_transient_copy(f, size, 256);
+                widescreen_narrow_ui((float *)c.ptr, pane);
+                return ubo_span(c, size);
+            }
             float dy = pane || text ? widescreen_hud_top(lx, ly) : 0;
             if (dy != 0) {
                 VkSpan c = vk_transient_copy(f, size, 256);
