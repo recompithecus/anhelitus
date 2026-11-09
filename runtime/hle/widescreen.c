@@ -28,6 +28,10 @@
 #include "../rt.h"
 #include "../settings.h"
 
+// Bound vertical perspective in a very tall window, independently of the device or its orientation.
+// Above this vertical FOV the horizontal view narrows; the scene still fills the window without stretching or bars.
+#define SCENE_MAX_FOVY_DEG 100.0f
+
 static float g_wide = 1.0f;   // the output's shape the renderers use: its aspect divided by 16:9 (1 = normal)
 static float g_shape = 1.0f;  // the window's, whether widened or not (widescreen_set_shape: the cameras from the start)
 
@@ -106,7 +110,20 @@ void rt_persp_update(uint64_t proj) {
     *aspect = want;
     if (g_shape < 1.0f || g_tall) {
         float fovy = *(const float *)(uintptr_t)(proj + 0xA0);
-        *(float *)(uintptr_t)(proj + 0xAC) = tanf(fovy * 0.5f) / fminf(g_shape, 1.0f);
+        float t = tanf(fovy * 0.5f) / fminf(g_shape, 1.0f);
+        // The main scene camera's far plane is 25000 (the game's projection, documented above), not a window size.
+        // Its views take the FOV limit. Layout cameras use far 10000 and must keep exact
+        // Vert+ scaling, so their 16:9 HUD band stays the same size even on a very tall window.
+        float max_tan = tanf(SCENE_MAX_FOVY_DEG * (3.141592654f / 360.0f));
+        if (*(const float *)(uintptr_t)(proj + 0x9C) == 25000.0f && g_shape < 1.0f && t > max_tan) {
+            static float logged;
+            if (ENV("LARECOMP_LOG_ASPECT") && fabsf(logged - g_shape) > 0.001f) {
+                LOG("[widescreen] scene vertical FOV capped at %.0f deg (shape %.4f)\n", SCENE_MAX_FOVY_DEG, g_shape);
+                logged = g_shape;
+            }
+            t = max_tan;
+        }
+        *(float *)(uintptr_t)(proj + 0xAC) = t;
         if (g_shape < 1.0f) g_tall = true;
     }
     g_widened = true;

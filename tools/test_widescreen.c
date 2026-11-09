@@ -42,7 +42,8 @@ static void projection(float p[64], float shape) {
 int main(void) {
     float p[64];
     const float base = 16.0f / 9.0f, tan_y = tanf(0.872664626f * 0.5f);
-    const float shapes[] = {1, 1.5f, (4.0f / 3.0f) / base, 1.0f / base, 9.0f / 16 / base};
+    const float max_tan = tanf(SCENE_MAX_FOVY_DEG * (3.141592654f / 360.0f));
+    const float shapes[] = {1, 1.5f, (4.0f / 3.0f) / base, 1.0f / base, 0.75f / base, 9.0f / 16 / base, 0.4f / base};
     for (unsigned i = 0; i < sizeof shapes / sizeof *shapes; i++) {
         float g = shapes[i];
         projection(p, g);
@@ -51,9 +52,10 @@ int main(void) {
             rt_persp_update((uintptr_t)p);
             close_to(p[0xb0 / 4], base * g);
             close_to(as_float(rt_persp_aspect((uintptr_t)p)), base * g);
-            close_to(p[0xac / 4], g < 1 ? tan_y / g : tan_y);
-            // Narrow: the same horizontal field of view, and more vertical view. Wide: the old fixed vertical FOV.
-            close_to(1 / (p[0xac / 4] * p[0xb0 / 4]), g < 1 ? 1 / (tan_y * base) : 1 / (tan_y * base * g));
+            close_to(p[0xac / 4], g < 1 ? fminf(tan_y / g, max_tan) : tan_y);
+            // Vert+ until the cap, then a narrower horizontal view. Wide: the old fixed vertical FOV.
+            float want_tan = g < 1 ? fminf(tan_y / g, max_tan) : tan_y;
+            close_to(1 / (p[0xac / 4] * p[0xb0 / 4]), 1 / (want_tan * base * g));
         }
         close_to(as_float(rt_aspect_bits(0)), base * g);
         if (g < 1) close_to(widescreen_hud_shift(515, -245), 0);
@@ -78,6 +80,14 @@ int main(void) {
     p[0xb0 / 4] = 1;
     rt_persp_update((uintptr_t)p);
     close_to(p[0xb0 / 4], 1); close_to(p[0xac / 4], tan_y);
+    // Very tall window: bound the scene's vertical FOV at 100 degrees, but never cap the layout camera.
+    float cover = 0.4f / base;
+    projection(p, cover); rt_persp_update((uintptr_t)p);
+    close_to(p[0xac / 4], max_tan);
+    close_to(2 * atanf(p[0xac / 4]) * 180 / 3.141592654f, 100);
+    projection(p, cover); p[0x9c / 4] = 10000;
+    rt_persp_update((uintptr_t)p);
+    close_to(p[0xac / 4], tan_y / cover);
     // Resizing from narrow to wide / 16:9 must not leave the enlarged vertical field of view behind.
     projection(p, 0.75f);
     rt_persp_update((uintptr_t)p);
