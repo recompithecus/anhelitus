@@ -4007,6 +4007,20 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
         extern bool widescreen_ui_centred(void);
         const float *f = (const float *)(uintptr_t)r.addr;
         NvnTexture *t0 = st.rt.ncolor ? st.rt.color[0] : NULL;
+        VkSpan ui_copy = {0};
+        if (t0 && vk_texture_scale_group(t0) == RS_OUT && f[12] == 0 && f[13] == 0 && f[14] == -1.0f &&
+            f[1] == 0 && f[2] == 0 && f[0] > 0 && ((size >= 0x230 && f[15] == 0) || f[15] > 1.0f)) {
+            // Layouts copied at boot, and layouts with their own camera, follow a fold too. Rebase only the snapshot;
+            // the game's cached projection remains the source, so this cannot accumulate over frames or resize twice.
+            extern bool widescreen_ui_rebase(float *m);
+            float matrix[16];
+            memcpy(matrix, f, sizeof matrix);
+            if (widescreen_ui_rebase(matrix)) {
+                ui_copy = vk_transient_copy(f, size, 256);
+                memcpy(ui_copy.ptr, matrix, sizeof matrix);
+                f = (const float *)ui_copy.ptr;
+            }
+        }
         {   // LARECOMP_LOG_PANES=n (finding the HUD's pieces: widescreen.c widescreen_hud_top): every nth frame (1: 600th), the
             // layouts' panes (x, y in layout units) and texts (their matrix)
             static int lp = -1;
@@ -4165,6 +4179,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 }
             }
         }
+        if (ui_copy.ptr) return ubo_span(ui_copy, size);
     }
 #ifdef __ANDROID__
     if (si->cbwin_mask >> k & 1u) {

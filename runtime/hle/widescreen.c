@@ -33,7 +33,11 @@ static float g_shape = 1.0f;  // the window's, whether widened or not (widescree
 
 void widescreen_set_factor(float f) { g_wide = f; }
 float widescreen_factor(void) { return g_wide; }
-void widescreen_set_shape(float f) { g_shape = f; }
+void widescreen_set_shape(float f) {
+    if (ENV("LARECOMP_LOG_ASPECT") && fabsf(f - g_shape) > 0.001f)
+        LOG("[widescreen] window shape %.4f -> %.4f (%s)\n", g_shape, f, f < 1.0f ? "Vert+" : "Hor+");
+    g_shape = f;
+}
 
 static bool g_allowed;  // (widescreen_set_allowed: tests)
 static volatile bool g_hooked;  // (the game code calls rt_persp_update: built with the hooks)
@@ -124,7 +128,20 @@ uint32_t rt_persp_aspect(uint64_t proj) {
 
 // The game's cameras are widened (the 1.8.2 hooks above): its HUD, drawn through one, lands in the centred 16:9 part
 // of a wide final image (exec.c scissor_rect maps the HUD's scissors there).
-bool widescreen_ui_centred(void) { return widescreen_allowed() && g_wide != 1.0f && g_widened; }
+bool widescreen_ui_centred(void) { return widescreen_allowed() && g_widened; }
+
+// A layout camera may be a copy made only at boot. A fold must not keep that copy's aspect: rebase the projection
+// rows in the renderer's snapshot, not in guest memory. Their ratio gives the source shape; a wide view changes x,
+// a tall view changes y. At 16:9 this restores both. The same rows of a text's combined matrix include its origin.
+// Called only for the axis-aligned ui2d projections / texts identified by vulkan/exec.c cbuf_info.
+bool widescreen_ui_rebase(float *m) {
+    if (!widescreen_ui_centred() || m[0] <= 0 || m[5] == 0) return false;
+    float from = fabsf(m[5] / m[0]) / (16.0f / 9.0f), to = g_wide;
+    if (from <= 0 || to <= 0 || !isfinite(from) || fabsf(from - to) <= 0.001f) return false;
+    float x = fmaxf(from, 1.0f) / fmaxf(to, 1.0f), y = fminf(to, 1.0f) / fminf(from, 1.0f);
+    for (int i = 0; i < 4; i++) m[i] *= x, m[4 + i] *= y;
+    return true;
+}
 
 // The HUD out to the screen's edges: how far a pane of the game's 1280x720 layouts moves, from its centre x in
 // layout units (-640..640). The widened layout camera draws the layout in the middle 16:9 part; panes nearer its sides
@@ -250,13 +267,11 @@ static float hud_shift(float x, float y, float row) {
 float widescreen_hud_shift(float x, float y) { return hud_shift(x, y, -316.5f); }       // (a pane's centre, a scissor's)
 float widescreen_hud_shift_text(float x, float y) { return hud_shift(x, y, -290.0f); }  // (a text's origin)
 
-// Narrow output: the reshaped layout camera already fits the HUD in a 16:9 band. A layout with its own 16:9 camera
-// still needs its y row reduced to that band. Keep the minimap's touch-controls move in layout units in both cases.
+// Narrow output: widescreen_ui_rebase has fitted the layout into the 16:9 band. Keep the minimap's touch-controls
+// move in layout units, for both a pane and its text.
 // m is a pane's projection followed by its transform, or a text's combined matrix (vulkan/exec.c cbuf_info).
 void widescreen_narrow_ui(float *m, bool pane) {
     if (!widescreen_ui_centred() || g_wide >= 1.0f) return;
-    if (fabsf(fabsf(m[5] / m[0]) - 16.0f / 9.0f) < 0.01f)
-        for (int i = 4; i < 8; i++) m[i] *= g_wide;
     float x = pane ? m[19] : m[3] / m[15] * 640.0f;
     float y = pane ? m[23] : m[7] / m[15] / g_wide * 360.0f;
     float dy = widescreen_hud_top(x, y);

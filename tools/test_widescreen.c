@@ -97,11 +97,13 @@ int main(void) {
         float m[140] = {0};
         m[0] = 2.0f / 1280; m[5] = 2.0f / 720 * (own ? 1 : g);
         m[19] = 515; m[23] = -245;
+        widescreen_ui_rebase(m);
         widescreen_narrow_ui(m, true);
         close_to(m[5], 2.0f / 720 * g); close_to(m[19], 515); close_to(m[23], 245);
         memset(m, 0, sizeof m);
         m[0] = 2.0f / 1280; m[5] = 2.0f / 720 * (own ? 1 : g); m[15] = 2;
         m[3] = 515.0f / 640 * m[15]; m[7] = -245.0f / 360 * (own ? 1 : g) * m[15];
+        widescreen_ui_rebase(m);
         widescreen_narrow_ui(m, false);
         close_to(m[5], 2.0f / 720 * g); close_to(m[7] / m[15], 245.0f / 360 * g);
     }
@@ -109,6 +111,26 @@ int main(void) {
     assert(widescreen_minimap_at(w, h, &x, &y, &radius));
     close_to(x, w * 0.5f + 515 * w / 1280); close_to(y, h * 0.5f - 245 * w / 1280);
     close_to(radius, 105 * w / 1280);
-    puts("widescreen: Vert+, repeated rebuilds and resize, wide/16:9 unchanged, HUD panes/text/touch, title bars, output scale passed");
+    // A HUD projection cached in any earlier shape follows the current output, including narrow -> wide -> 16:9.
+    const float cached[] = {0.75f, 1, 1.5f};
+    for (unsigned from = 0; from < 3; from++) for (unsigned to = 0; to < 3; to++) {
+        float old = cached[from], now = cached[to], original[16] = {0}, m[16];
+        projection(p, now); rt_persp_update((uintptr_t)p);
+        widescreen_set_allowed(true);  // 16:9 itself needs no camera hook, but a camera was reshaped earlier this boot
+        g_widened = true;
+        original[0] = 2.0f / 1280 / fmaxf(old, 1); original[5] = 2.0f / 720 * fminf(old, 1);
+        original[3] = 0.3f / fmaxf(old, 1); original[7] = 0.2f * fminf(old, 1); original[15] = 2;
+        memcpy(m, original, sizeof m);
+        bool changed = widescreen_ui_rebase(m);
+        assert(changed == (from != to));
+        close_to(m[0], 2.0f / 1280 / fmaxf(now, 1)); close_to(m[5], 2.0f / 720 * fminf(now, 1));
+        close_to(m[3], 0.3f / fmaxf(now, 1)); close_to(m[7], 0.2f * fminf(now, 1));
+        if (from == to) assert(!memcmp(m, original, sizeof m));
+        assert(!widescreen_ui_rebase(m));  // no accumulation, even if the renderer sees the snapshot again
+        OutScale out;
+        output_scale(1920 * now, 1080, true, 2, 1, &out);
+        close_to(out.shape, now); close_to(out.scene_sx / out.scene_sy, now);
+    }
+    puts("widescreen: Vert+, repeated rebuilds and live resize, cached HUD panes/text/touch, wide/16:9 unchanged, title bars, output scale passed");
     return 0;
 }
