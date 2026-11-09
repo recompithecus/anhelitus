@@ -17,6 +17,7 @@
 // half-fovy tangent from the game's authored fovy, not from its previous value. The HUD stays in a centred, undistorted
 // 16:9 band (vulkan/exec.c cbuf_info), rather than moving its sides off a narrower screen.
 // The title and loading screens keep 16:9 with bars (widescreen_present_crop).
+#include <float.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -88,7 +89,7 @@ static bool is_16_9(float a) { return a > 1.7767f && a < 1.7789f; }
 RT_ON_RESET(widescreen_reset) { g_boot_aspect = -1, g_hooked = false, g_widened = false, g_tall = false; }  // (Return to start: a new boot)
 void rt_persp_update(uint64_t proj) {
     g_hooked = true;
-    if (!proj || !widescreen_allowed() || g_shape <= 0 || (fabsf(g_shape - 1.0f) <= 0.001f && !g_tall)) return;
+    if (!proj || !widescreen_allowed() || g_shape <= 0 || (g_shape == 1.0f && !g_tall)) return;
     float *aspect = (float *)(uintptr_t)(proj + 0xB0);
     if (ENV("LARECOMP_LOG_ASPECT")) {  // (each projection rebuilt, once: near, far, fovy, aspect)
         static uint64_t seen[256];
@@ -136,7 +137,7 @@ void rt_persp_update(uint64_t proj) {
 // aspect agrees with its matrix. The float's bits.
 uint32_t rt_persp_aspect(uint64_t proj) {
     float a = *(const float *)(uintptr_t)(proj + 0xB0);
-    if (widescreen_allowed() && g_shape > 0 && fabsf(g_shape - 1.0f) > 0.001f && is_16_9(a))
+    if (widescreen_allowed() && g_shape > 0 && g_shape != 1.0f && is_16_9(a))
         a = 16.0f / 9.0f * g_shape;
     uint32_t u;
     memcpy(&u, &a, 4);
@@ -154,7 +155,8 @@ bool widescreen_ui_centred(void) { return widescreen_allowed() && g_widened; }
 bool widescreen_ui_rebase(float *m) {
     if (!widescreen_ui_centred() || m[0] <= 0 || m[5] == 0) return false;
     float from = fabsf(m[5] / m[0]) / (16.0f / 9.0f), to = g_wide;
-    if (from <= 0 || to <= 0 || !isfinite(from) || fabsf(from - to) <= 0.001f) return false;
+    // A few float operations built these rows: tolerate their rounding, not a visible aspect-ratio dead band.
+    if (from <= 0 || to <= 0 || !isfinite(from) || fabsf(from - to) <= 4 * FLT_EPSILON * fmaxf(from, to)) return false;
     float x = fmaxf(from, 1.0f) / fmaxf(to, 1.0f), y = fminf(to, 1.0f) / fminf(from, 1.0f);
     for (int i = 0; i < 4; i++) m[i] *= x, m[4 + i] *= y;
     return true;
@@ -315,21 +317,12 @@ void widescreen_scene_ubo(const float *u, uint64_t size) { (void)u, (void)size; 
 // widened layout camera, its artwork past it). Loading screens too are the whole image now: their layout, drawn through
 // a 16:9 camera of their own, is narrowed to the middle part as it's drawn (vulkan/exec.c cbuf_info) - squeezed back
 // here instead, the image shrank to load and stretched back to the world.
-// The scope's view (vulkan/exec.c: its frame's top and bottom bars, at 0, +-304) was drawn this frame or in the last
-// few: shown in the middle 16:9 part with bars, as the console. Its frame is a 16:9 picture - in the wide image the
-// world showed past its sides, through the stretched darkening (#262).
-static uint64_t scope_frame;
-void widescreen_scope_seen(void) {
-    extern uint64_t renderer_present_count(void);
-    if (!ENV("LARECOMP_NO_SCOPE_BARS")) scope_frame = renderer_present_count();
-}
-
+// Gameplay always fills the window, including the scope: its frame is HUD artwork, not a reason to letterbox the
+// 3D view. Only the title / loading presentation keeps the native 16:9 band.
 void widescreen_present_crop(uint64_t frame, double shape, float crop[4], double *vx, double *vy, double *vw, double *vh) {
     (void)frame;
     crop[0] = crop[1] = 0, crop[2] = crop[3] = 1;
-    extern uint64_t renderer_present_count(void);
-    bool scope = scope_frame && renderer_present_count() - scope_frame <= 3;
-    if (shape <= 0 || fabs(shape - 1.0) <= 0.001 || !widescreen_allowed() || (!scope && (in_world() || !framepace_on_title()))) return;
+    if (shape <= 0 || shape == 1.0 || !widescreen_allowed() || in_world() || !framepace_on_title()) return;
     if (shape < 1.0) {
         crop[3] = (float)shape, crop[1] = (1.0f - crop[3]) * 0.5f;
         double h = *vh * shape;

@@ -80,7 +80,9 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     if (forced < 0) forced = getenv("LARECOMP_SCALE") ? atof(getenv("LARECOMP_SCALE")) : 0;
     if (wide_test < 0) wide_test = getenv("LARECOMP_WIDE_TEST") ? atof(getenv("LARECOMP_WIDE_TEST")) : 0;
     double shape = wide_test > 0 ? wide_test : (dw / dh) / (16.0 / 9.0);
-    bool reshape = reshape_allowed && fabs(shape - 1.0) > 0.005;
+    // Unlocked fills every window, including shapes close to 16:9. A dead band here would leave thin bars while
+    // the camera already used the window's aspect.
+    bool reshape = reshape_allowed && shape != 1.0;
     if (!reshape) shape = 1.0;
     // the final image: the window's resolution, in units of the Switch's 1080 lines
     double h = fmax(reshape ? dh / 1080.0 : fit, 0.1);

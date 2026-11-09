@@ -43,7 +43,7 @@ int main(void) {
     float p[64];
     const float base = 16.0f / 9.0f, tan_y = tanf(0.872664626f * 0.5f);
     const float max_tan = tanf(SCENE_MAX_FOVY_DEG * (3.141592654f / 360.0f));
-    const float shapes[] = {1, 1.5f, (4.0f / 3.0f) / base, 1.0f / base, 0.75f / base, 9.0f / 16 / base, 0.4f / base};
+    const float shapes[] = {1, 1.0f - 0.0001f, 1.0f + 0.0001f, 1.5f, (4.0f / 3.0f) / base, 1.0f / base, 0.75f / base, 9.0f / 16 / base, 0.4f / base};
     for (unsigned i = 0; i < sizeof shapes / sizeof *shapes; i++) {
         float g = shapes[i];
         projection(p, g);
@@ -71,6 +71,10 @@ int main(void) {
         close_to(crop[2], g > 1 ? 1 / g : 1);
         close_to(crop[3], g < 1 ? g : 1);
         title = false;
+        x = y = 0; w = 1920 * g; h = 1080;
+        widescreen_present_crop(frame, g, crop, &x, &y, &w, &h);
+        close_to(x, 0); close_to(y, 0); close_to(w, 1920 * g); close_to(h, 1080);
+        close_to(crop[0], 0); close_to(crop[1], 0); close_to(crop[2], 1); close_to(crop[3], 1);
         projection(p, g);
         g_settings.aspect = ASPECT_ORIGINAL;
         rt_persp_update((uintptr_t)p);
@@ -122,8 +126,9 @@ int main(void) {
     close_to(x, w * 0.5f + 515 * w / 1280); close_to(y, h * 0.5f - 245 * w / 1280);
     close_to(radius, 105 * w / 1280);
     // A HUD projection cached in any earlier shape follows the current output, including narrow -> wide -> 16:9.
-    const float cached[] = {0.75f, 1, 1.5f};
-    for (unsigned from = 0; from < 3; from++) for (unsigned to = 0; to < 3; to++) {
+    const float cached[] = {0.75f, 1.0f - 0.0001f, 1, 1.0f + 0.0001f, 1.5f};
+    for (unsigned from = 0; from < sizeof cached / sizeof *cached; from++)
+        for (unsigned to = 0; to < sizeof cached / sizeof *cached; to++) {
         float old = cached[from], now = cached[to], original[16] = {0}, m[16];
         projection(p, now); rt_persp_update((uintptr_t)p);
         widescreen_set_allowed(true);  // 16:9 itself needs no camera hook, but a camera was reshaped earlier this boot
