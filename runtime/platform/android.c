@@ -22,6 +22,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <sys/syscall.h>
 #include <sys/ucontext.h>
 #include <time.h>
@@ -65,6 +66,37 @@ static void log_file_line(const char *line) {
         g_early[g_early_n++] = '\n';
     }
     pthread_mutex_unlock(&g_logf_lock);
+}
+
+// The phone's own vibration motor (BOTWRecompAndroidActivity.vibrateDevice): amplitude 1-255 for ms, 0 stops it.
+// From the SDL thread (hle/input.c input_rumble_apply).
+void plat_vibrate(int amplitude, int ms) {
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject act = (jobject)SDL_GetAndroidActivity();
+    if (!env || !act) return;
+    jclass c = (*env)->GetObjectClass(env, act);
+    static jmethodID m;
+    if (!m) m = (*env)->GetStaticMethodID(env, c, "vibrateDevice", "(II)V");
+    if (m) (*env)->CallStaticVoidMethod(env, c, m, (jint)amplitude, (jint)ms);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, act);
+}
+
+// The fastest refresh rate the screen offers at its current resolution (BOTWRecompAndroidActivity.maxRefreshRate;
+// SDL registers only the current mode): 0 unknown.
+float plat_max_refresh_hz(void) {
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject act = (jobject)SDL_GetAndroidActivity();
+    if (!env || !act) return 0;
+    float hz = 0;
+    jclass c = (*env)->GetObjectClass(env, act);
+    jmethodID m = (*env)->GetStaticMethodID(env, c, "maxRefreshRate", "()F");
+    if (m) hz = (*env)->CallStaticFloatMethod(env, c, m);
+    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); hz = 0; }
+    (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, act);
+    return hz;
 }
 
 static int picked_folder_log(bool first) {  // BOTWRecompAndroidActivity.openLog: a descriptor, -1 without a usable folder
@@ -187,9 +219,23 @@ bool plat_reserve_guest(uint64_t lo, uint64_t hi) {
             return false;
         }
         g_guest_lo = base;
+        const char *app = getenv("LARECOMP_APP");  // (the activity: version, versionCode, phone, Android)
+        if (app && *app) fprintf(stderr, "BOTWRecompAndroid %s\n", app);
         fprintf(stderr, "[android] guest window %#llx-%#llx\n", (unsigned long long)base, (unsigned long long)(base + hi - lo));
         const char *last = getenv("LARECOMP_LAST_EXIT");  // (the activity: ApplicationExitInfo)
         if (last && *last) fprintf(stderr, "[android] the last run ended: %s\n", last);
+        const char *boot = getenv("LARECOMP_BOOT_STATE");
+        if (boot && *boot) fprintf(stderr, "[android] %s\n", boot);
+        const char *boot_props[] = {"ro.boot.bootreason", "sys.boot.reason"};
+        for (unsigned i = 0; i < sizeof boot_props / sizeof *boot_props; i++) {
+            char value[PROP_VALUE_MAX] = "";
+            if (__system_property_get(boot_props[i], value) > 0)
+                fprintf(stderr, "[android] %s: %s\n", boot_props[i], value);
+        }
+        // The crash report from here on, not only once the game's threads run: a custom driver (RADV on an Xclipse,
+        // #234 #345 #383) crashed in the first frames, before the game loaded, and the log just stopped.
+        // (The handler is process-wide; the game's threads install it again for their own signal stacks.)
+        plat_crash_handler_install();
         return true;
     }
     void *p = mmap((void *)(uintptr_t)lo, hi - lo, PROT_READ | PROT_WRITE,
@@ -228,6 +274,15 @@ void plat_commit(uint64_t addr, uint64_t size) { (void)addr; (void)size; }
 static uint64_t wt_lo, wt_hi;
 static uint8_t *wt_state;  // per 4 KB page: 0 not tracked (counts as written), 1 read-only since asked, 2 written since
                            // (all three: tentative definitions, declared above plat_reset_guest)
+// A write fault reopens the run of still-read-only pages around the faulting one, up to wt_frun pages each way
+// (LARECOMP_WT_FAULT_RUN_KB, default 1024), in one mprotect, instead of a page (and the next) per fault. Each page made
+// writable alone in a read-only stretch splits the window's mapping in three, and the pieces never merge again: that
+// is how a Mali in the copy mode reached Android's ~65000 mappings after half an hour (#450 #496). Fewer SIGSEGV round
+// trips too. The pages of the run count as written (state 2), as the faulting one: what lies over them (vertex buffers,
+// textures) is checked again at its next use. From Swap2-Native's fault_run (Banana Native 6624426f, MIT), as in
+// TOTKRecompAndroid 4fd9095.
+static uint64_t wt_frun = 256;  // (pages)
+static uint64_t wt_n_runs, wt_n_run_pages;  // (counted for the mappings log, plat_written_pages)
 static atomic_flag wt_spin = ATOMIC_FLAG_INIT;  // (taken in the signal handler too: no mutex)
 static bool wt_broken;  // (an mprotect failed - out of memory mappings: no new pages tracked)
 static void wt_lock(void) { while (atomic_flag_test_and_set_explicit(&wt_spin, memory_order_acquire)) {} }
@@ -241,7 +296,13 @@ void plat_write_tracking_enable(uint64_t lo, uint64_t hi) {
     if (!s) return;
     wt_lo = lo; wt_hi = hi;
     wt_state = s;
-    fprintf(stderr, "[android] page write tracking on %#llx-%#llx\n", (unsigned long long)lo, (unsigned long long)hi);
+    {  // (read here, not in the fault handler: getenv isn't signal-safe)
+        const char *e = getenv("LARECOMP_WT_FAULT_RUN_KB");
+        long kb = e ? atol(e) : 1024;
+        wt_frun = kb < 4 ? 1 : (uint64_t)kb >> 2;  // (at least the next page: a store across a boundary, wt_fault)
+    }
+    fprintf(stderr, "[android] page write tracking on %#llx-%#llx (a fault reopens up to %llu KB each way)\n",
+            (unsigned long long)lo, (unsigned long long)hi, (unsigned long long)wt_frun << 2);
 }
 
 // (signal handler) a write to a page made read-only here: true when handled
@@ -274,6 +335,18 @@ static bool wt_fault(uint64_t a) {
     else if (wt_odd_addr == a && ++wt_odd_repeats > 8) { wt_unlock(); return false; }  // (a real fault)
     else if (wt_odd_addr != a) wt_odd_addr = a, wt_odd_repeats = 0;
     if (wt_state[p] != 1) wt_odd++;
+    if (wt_state[p] == 1) {  // (the run around it, one mprotect - above wt_frun)
+        uint64_t s = p, e = p + 1;  // (e: one past the run's last page; the faulting page always, the next while read-only)
+        while (s > 0 && p - s < wt_frun && wt_state[s - 1] == 1) s--;
+        while (e < np && e - p <= wt_frun && wt_state[e] == 1) e++;
+        for (uint64_t k = s; k < e; k++) wt_state[k] = 2;  // (state first, then the protection)
+        wt_n_runs++, wt_n_run_pages += e - s;
+        if (mprotect((void *)(uintptr_t)(wt_lo + (s << 12)), (size_t)(e - s) << 12, PROT_READ | PROT_WRITE))
+            ours = wt_reopen_all();  // (out of mappings, above; else it stays a fault)
+        else ours = true;
+        wt_unlock();
+        return ours;
+    }
     // (2: another thread's fault on it got there first - writable already. The next page too: a store across the
     // boundary may report its first byte, in the page before the protected one)
     // (the next page only while still read-only: a real fault on this one must not retry forever)
@@ -368,16 +441,21 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
                 len += snprintf(most + len, sizeof most - len, "%s%s %d", r ? ", " : "", top[best].name, top[best].n);
                 top[best].n = -top[best].n;
             }
-            fprintf(stderr, "[android] memory mappings: %d (the game's memory %d, the GPU driver's %d, other %d; most: %s)\n", n,
-                    in_window, gpu, n - in_window - gpu, most);
+            fprintf(stderr, "[android] memory mappings: %d (the game's memory %d, the GPU driver's %d, other %d; most: %s); "
+                    "write faults %llu, reopening %llu pages\n", n, in_window, gpu, n - in_window - gpu, most,
+                    (unsigned long long)wt_n_runs, (unsigned long long)wt_n_run_pages);
             {   // whose the mallocs are (#249: [anon:scudo:secondary] grew ~2000 every 5 minutes on a Mali)
                 extern int g_cmd_shadow_pages, g_cmd_host_chunks, vk_live_counts(char *out, int cap);
                 struct mallinfo mi = mallinfo();
-                char vk[256] = "";
+                char vk[768] = "";
                 vk_live_counts(vk, sizeof vk);
-                fprintf(stderr, "[android] malloc %zu MB in use (%zu MB mapped by large blocks); command shadow pages %d, host "
-                        "command chunks %d; %s\n", (size_t)mi.uordblks >> 20, (size_t)mi.hblkhd >> 20, g_cmd_shadow_pages,
-                        g_cmd_host_chunks, vk);
+                // (hblkhd: scudo's count can go below zero - frees of blocks mapped before it counted - and printed
+                // unsigned it read 17592186043780 MB, #258: a negative one is left out)
+                long long hb = (long long)mi.hblkhd;
+                char hbs[48] = "";
+                if (hb >= 0) snprintf(hbs, sizeof hbs, " (%lld MB mapped by large blocks)", hb >> 20);
+                fprintf(stderr, "[android] malloc %zu MB in use%s; command shadow pages %d, host command chunks %d; %s\n",
+                        (size_t)mi.uordblks >> 20, hbs, g_cmd_shadow_pages, g_cmd_host_chunks, vk);
             }
         }
     }
@@ -710,6 +788,14 @@ void plat_terminate(void) { _exit(0); }
 static pthread_mutex_t g_ds_lock = PTHREAD_MUTEX_INITIALIZER;
 static PlatDeviceStats g_ds = {.batt_temp_c = -1, .batt_pct = -1, .thermal = -1, .headroom = -1, .plugged = -1};
 
+JNIEXPORT void JNICALL Java_com_botwrecompandroid_BOTWRecompAndroidActivity_nativeMemoryPressure(
+        JNIEnv *env, jclass cls, jint level, jlong available, jlong total, jlong threshold, jboolean low, jint pss) {
+    (void)env; (void)cls;
+    LOG("[android] memory pressure level %d: available %llu MB / %llu MB, low threshold %llu MB, low %d, process PSS %d MB\n",
+        level, (unsigned long long)available >> 20, (unsigned long long)total >> 20,
+        (unsigned long long)threshold >> 20, low != 0, pss / 1024);
+}
+
 JNIEXPORT void JNICALL Java_com_botwrecompandroid_BOTWRecompAndroidActivity_nativeDeviceStats(JNIEnv *env, jclass cls, jfloat batt_temp_c,
                                                                             jfloat batt_pct, jfloat watts, jint thermal,
                                                                             jfloat headroom, jint plugged) {
@@ -722,6 +808,8 @@ JNIEXPORT void JNICALL Java_com_botwrecompandroid_BOTWRecompAndroidActivity_nati
     g_ds.headroom = headroom;
     g_ds.plugged = plugged;
     pthread_mutex_unlock(&g_ds_lock);
+    extern void framepace_thermal_sample(int thermal, float headroom);  // (hle/framepace.c: 30 fps while too hot)
+    framepace_thermal_sample(thermal, headroom);
     // LARECOMP_LOG_POWER=1 (a test, on battery only: on the charger the current is the charger's): the power draw each
     // second with the CPU clusters' clocks, this process's CPU share and the A/B side (LARECOMP_AB)
     static int log_power = -1;
@@ -991,6 +1079,11 @@ static void adpf_work_locked(int slot, uint64_t work_ns, uint64_t target_ns, uin
         report2 = (int (*)(APerformanceHintSession *, AWorkDuration *))dlsym(lib, "APerformanceHint_reportActualWorkDuration2");
         if (wd_create && wd_start && wd_total && wd_cpu && wd_gpu && report2) wd = wd_create();
         LOG("[android] performance hints with the GPU's time: %s\n", wd ? "yes" : "no (API < 35)");
+        {   // (whether the GPU's clock can be read, logged once: below)
+            void plat_gpu_clock_mhz(int *now_mhz, int *cap_mhz);
+            int g, cap;
+            plat_gpu_clock_mhz(&g, &cap);
+        }
         loaded = 1;
     }
     if (s_split < 0) s_split = getenv("LARECOMP_ADPF_SPLIT") != NULL;
@@ -1027,9 +1120,15 @@ static void adpf_work_locked(int slot, uint64_t work_ns, uint64_t target_ns, uin
     APerformanceHintManager *m = get_manager();
     if (!m) return;
 
+    // A session the system won't create isn't asked for again each frame: every try is a Binder call, and Android 12
+    // closed the app for "Too many Binders sent to SYSTEM" after 3-4 minutes - 4625 createHintSession calls in its bug
+    // report (#544, Adreno 660). 10 s between tries, none after the third failure.
+    static uint64_t create_retry_ns;
+    static int create_fails;
     if (!s_split) {
         // --- Single session mode (both threads in session[0]) ---
         if (!session[0]) {
+            if (create_fails >= 3 || plat_now_ns() < create_retry_ns) return;
             if (slot == 0) pin_to_fastest_cores();
             int32_t tids[2];
             int ntids = 0;
@@ -1041,10 +1140,14 @@ static void adpf_work_locked(int slot, uint64_t work_ns, uint64_t target_ns, uin
                     s_session_threads = ntids;
                     target[0] = target_ns;
                     state[0] = 1;
+                    create_fails = 0;
                     LOG("[android] performance hint single session (%d thread%s): on\n", ntids, ntids > 1 ? "s" : "");
                 } else {
                     s_errors++;
                     s_last_error = errno;
+                    create_retry_ns = plat_now_ns() + 10000000000ull;
+                    LOG("[android] performance hint session not created (error %d)%s\n", errno,
+                        ++create_fails >= 3 ? ": not asked for again" : ": again in 10 s");
                 }
             }
         } else if (s_session_threads < 2 && s_presenting_tid > 0 && s_render_tid > 0) {
@@ -1063,9 +1166,11 @@ static void adpf_work_locked(int slot, uint64_t work_ns, uint64_t target_ns, uin
                     s_session_threads = 2;
                     s_recreated++;
                     LOG("[android] performance hint session recreated with 2 threads: on\n");
-                } else {
+                } else {  // (the old one closed: the branch above asks again, with its waits)
                     s_errors++;
                     s_last_error = errno;
+                    create_retry_ns = plat_now_ns() + 10000000000ull;
+                    ++create_fails;
                 }
             }
         }
@@ -1149,6 +1254,38 @@ void plat_frame_work_gpu(uint64_t cpu_ns, uint64_t gpu_ns, uint64_t target_ns, u
     adpf_work(0, cpu_ns, target_ns, gpu_ns, game_ns);
 }
 void plat_render_work(uint64_t work_ns, uint64_t target_ns) { adpf_work(1, work_ns, target_ns, 0, 0); }
+
+// The GPU's clock now and the system's cap on it, MHz, from the kernel (Adreno: kgsl-3d0 gpuclk and max_gpuclk, in Hz),
+// for the log - where the frame rate drops to 20 fps and the tries at 30 fail, whether the clock sat low (#557, #367;
+// Swap2-Native saw an Adreno 830's cap walked down by the system after a menu). -1 each when the system doesn't let
+// the app read them (adb's shell can't on the POCO F7 Ultra); the first call logs which.
+static int gpu_clock_file(const char *name) {
+    char p[96];
+    snprintf(p, sizeof p, "/sys/class/kgsl/kgsl-3d0/%s", name);
+    return open(p, O_RDONLY | O_CLOEXEC);
+}
+static int gpu_clock_read(int fd) {
+    char b[32];
+    ssize_t n = fd >= 0 ? pread(fd, b, sizeof b - 1, 0) : -1;
+    if (n <= 0) return -1;
+    b[n] = 0;
+    long long hz = atoll(b);
+    return hz > 1000000 ? (int)(hz / 1000000) : hz > 0 ? (int)hz : -1;  // (Hz; some kernels say MHz)
+}
+void plat_gpu_clock_mhz(int *now_mhz, int *cap_mhz) {
+    static int fd_now = -2, fd_cap = -2;
+    if (fd_now == -2) {
+        fd_now = gpu_clock_file("gpuclk");
+        int e1 = fd_now < 0 ? errno : 0;
+        fd_cap = gpu_clock_file("max_gpuclk");
+        int a = gpu_clock_read(fd_now), c = gpu_clock_read(fd_cap);
+        LOG("[android] GPU clock: %s%s\n", a > 0 ? "readable" : "not readable",
+            a > 0 ? "" : e1 == EACCES ? " (permission denied)" : e1 ? " (no kgsl-3d0)" : "");
+        if (a > 0) LOG("[android] GPU clock now %d MHz, cap %d MHz\n", a, c);
+    }
+    *now_mhz = gpu_clock_read(fd_now);
+    *cap_mhz = gpu_clock_read(fd_cap);
+}
 
 void plat_adpf_stats(PlatAdpfStats *out) {
     if (!out) return;
