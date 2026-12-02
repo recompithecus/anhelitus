@@ -28,15 +28,14 @@ assert not any(f.get(android + 'name') == 'android.hardware.screen.landscape' fo
 
 # Compile the actual switch from motion.c. JNI already asks the activity's display rotation every 250 ms (PR #284).
 motion = (root / 'runtime/hle/motion.c').read_text()
-body = motion[motion.index('static void to_screen('):motion.index('// (the event thread:', motion.index('static void to_screen('))]
+body = motion[motion.index('static void to_screen_turns('):motion.index('// SDL', motion.index('static void to_screen_turns('))]
 (out / 'motion.c').write_text('''#include <assert.h>
 static int rotation;
-static int screen_turns(void) { return rotation; }
 ''' + body + '''
 int main(void) {
     const float d[] = {1, 2, 3}, want[4][3] = {{1,2,3}, {-2,1,3}, {-1,-2,3}, {2,-1,3}};
     for (rotation = 0; rotation < 4; rotation++) {
-        float s[3]; to_screen(d, s);
+        float s[3]; to_screen_turns(d, rotation, s);
         for (int i = 0; i < 3; i++) assert(s[i] == want[rotation][i]);
     }
     return 0;

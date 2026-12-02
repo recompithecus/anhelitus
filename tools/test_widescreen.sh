@@ -4,5 +4,5 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build/widescreen-tests
-"${CC:-clang}" -O1 -Wall -Wextra -Werror tools/test_widescreen.c runtime/nvn/output_scale.c -lm -o build/widescreen-tests/test
+"${CC:-clang}" -O1 -Wall -Wextra -Werror tools/test_widescreen.c runtime/nvn/output_scale.c -lm -pthread -o build/widescreen-tests/test
 build/widescreen-tests/test

@@ -17,6 +17,9 @@ bool framepace_on(void) { return true; }
 int framepace_target(void) { return 30; }
 uint64_t renderer_present_count(void) { return frame; }
 uint64_t vk_scene_frame(void) { return scene; }
+bool vk_low_ram(void) { return false; }
+int fps_mode_now(void) { return 1; }
+void rt_coop_persp(uint64_t proj) { (void)proj; }
 bool touch_hud_top(void) { return touch; }
 
 static void check_close(float a, float b, int line) {
@@ -104,29 +107,28 @@ int main(void) {
     rt_persp_update((uintptr_t)p);
     close_to(p[0xb0 / 4], base); close_to(p[0xac / 4], tan_y);
     // Both layout cameras: the hooked one is already Vert+, a private 16:9 camera still needs the band correction.
-    float g = (4.0f / 3.0f) / base;
+    float g = 0.75f / base;
     projection(p, g); rt_persp_update((uintptr_t)p);
     touch = true; widescreen_minimap_seen();
     for (int own = 0; own < 2; own++) {
         float m[140] = {0};
         m[0] = 2.0f / 1280; m[5] = 2.0f / 720 * (own ? 1 : g);
         m[19] = 515; m[23] = -245;
-        widescreen_ui_rebase(m);
-        widescreen_narrow_ui(m, true);
-        close_to(m[5], 2.0f / 720 * g); close_to(m[19], 515); close_to(m[23], 245);
+        widescreen_ui_rebase(m, g, m[15] > 1.0f);
+        close_to(m[5], 2.0f / 720 * g); close_to(m[19], 515); close_to(m[23], -245);
         memset(m, 0, sizeof m);
         m[0] = 2.0f / 1280; m[5] = 2.0f / 720 * (own ? 1 : g); m[15] = 2;
         m[3] = 515.0f / 640 * m[15]; m[7] = -245.0f / 360 * (own ? 1 : g) * m[15];
-        widescreen_ui_rebase(m);
-        widescreen_narrow_ui(m, false);
-        close_to(m[5], 2.0f / 720 * g); close_to(m[7] / m[15], 245.0f / 360 * g);
+        widescreen_ui_rebase(m, g, m[15] > 1.0f);
+        close_to(m[5], 2.0f / 720 * g); close_to(m[7] / m[15], -245.0f / 360 * g);
     }
+    close_to(widescreen_hud_anchor(-574, 320), 0);
     float x, y, radius, w = 1920 * g, h = 1080;
     assert(widescreen_minimap_at(w, h, &x, &y, &radius));
     close_to(x, w * 0.5f + 515 * w / 1280); close_to(y, h * 0.5f - 245 * w / 1280);
     close_to(radius, 105 * w / 1280);
     // A HUD projection cached in any earlier shape follows the current output, including narrow -> wide -> 16:9.
-    const float cached[] = {0.75f, 1.0f - 0.0001f, 1, 1.0f + 0.0001f, 1.5f};
+    const float cached[] = {g, 0.75f, 1.0f - 0.0001f, 1, 1.0f + 0.0001f, 1.5f};
     for (unsigned from = 0; from < sizeof cached / sizeof *cached; from++)
         for (unsigned to = 0; to < sizeof cached / sizeof *cached; to++) {
         float old = cached[from], now = cached[to], original[16] = {0}, m[16];
@@ -136,12 +138,13 @@ int main(void) {
         original[0] = 2.0f / 1280 / fmaxf(old, 1); original[5] = 2.0f / 720 * fminf(old, 1);
         original[3] = 0.3f / fmaxf(old, 1); original[7] = 0.2f * fminf(old, 1); original[15] = 2;
         memcpy(m, original, sizeof m);
-        bool changed = widescreen_ui_rebase(m);
+        widescreen_set_factor(old); widescreen_set_factor(now);
+        bool changed = widescreen_ui_rebase(m, now, m[15] > 1.0f);
         assert(changed == (from != to));
         close_to(m[0], 2.0f / 1280 / fmaxf(now, 1)); close_to(m[5], 2.0f / 720 * fminf(now, 1));
         close_to(m[3], 0.3f / fmaxf(now, 1)); close_to(m[7], 0.2f * fminf(now, 1));
         if (from == to) assert(!memcmp(m, original, sizeof m));
-        assert(!widescreen_ui_rebase(m));  // no accumulation, even if the renderer sees the snapshot again
+        assert(!widescreen_ui_rebase(m, now, m[15] > 1.0f));  // no accumulation, even if the renderer sees the snapshot again
         OutScale out;
         output_scale(1920 * now, 1080, true, 2, 1, &out);
         close_to(out.shape, now); close_to(out.scene_sx / out.scene_sy, now);
