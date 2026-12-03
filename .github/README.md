@@ -1,0 +1,28 @@
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/integration-hero-dark.svg"><img alt="One box per branch on a shelf." src="assets/integration-hero-light.svg"></picture><br><sub>Purple: fork-only</sub></p>
+
+<h1 align="center">anhelitus</h1>
+
+<p align="center">Integration fork.</p>
+
+<p align="center"><a href="https://github.com/mamcjr/BOTWRecompAndroid/commit/f148bf57d87e4b691399c439107983f44be663e2"><img alt="upstream base: f148bf57d87e" src="https://img.shields.io/badge/upstream%20base-f148bf57d87e-555?style=flat-square&amp;color=555"></a> <img alt="last rebuild: 2026-12-03 02:49 UTC" src="https://img.shields.io/badge/last%20rebuild-2026--12--03%2002%3A49%20UTC-555?style=flat-square&amp;color=555"> <img alt="branches included: 2" src="https://img.shields.io/badge/branches%20included-2-555?style=flat-square&amp;color=555"></p>
+
+<p align="center"><a href="https://github.com/mamcjr/BOTWRecompAndroid">Upstream project</a></p>
+
+---
+
+<!-- AUTOGEN:BRANCHES START (scripts/update-readme writes this block) -->
+
+## <picture><source media="(prefers-color-scheme: dark)" srcset="icons/fork-integration/lucide/git-pull-request-dark.svg"><img alt="Upstream changes icon" src="icons/fork-integration/lucide/git-pull-request-light.svg" width="20" align="absmiddle"></picture> Upstream changes
+
+No branches in this group.
+
+## <picture><source media="(prefers-color-scheme: dark)" srcset="icons/fork-integration/lucide/git-fork-dark.svg"><img alt="Fork-only changes icon" src="icons/fork-integration/lucide/git-fork-light.svg" width="20" align="absmiddle"></picture> Fork-only changes
+
+- **Nixpkgs ndk** · <code>local/nixpkgs-ndk</code><br><sub>Forwarded: not sent upstream · Reason: incompatible · Included</sub>
+- **Unlocked aspect** · <code>local/unlocked-aspect</code><br><sub>Forwarded: not sent upstream · Reason: incompatible · Included</sub>
+
+<!-- AUTOGEN:BRANCHES END -->
+
+---
+
+<sub>This fork combines its upstream base branch with selected changes in <code>integration</code>. <a href="https://github.com/recompithecus/integrate/blob/HEAD/MAINTAINING.md">How it works</a></sub>
