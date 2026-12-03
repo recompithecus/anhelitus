@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 PRELUDE = r'''
 #include <assert.h>
+#include <float.h>
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
@@ -91,8 +92,8 @@ typedef struct { void *ptr; } VkSpan;
 typedef VkSpan VkDescriptorBufferInfo;
 static VkSpan vk_transient_copy(const void *f, uint64_t size, int align) {
     assert(size <= sizeof copied && align == 256);
-    memset(copied, 0, sizeof copied);
-    memcpy(copied, f, size);
+    memmove(copied, f, size);
+    memset((char *)copied + size, 0, sizeof copied - size);
     return (VkSpan){copied};
 }
 static VkSpan ubo_span(VkSpan c, uint64_t size) {
@@ -155,8 +156,7 @@ int main(int argc, char **argv) {
         OutScale os = {0};
         output_scale(2560, 1600, true, 1.0, 10.0, &os);
         double wt = atof(argv[2]);
-        double want = (!isfinite(wt) || wt <= 0.0 || wt > 16.0) ? 0.9
-                    : (wt > 1.005 || (wt < 0.995 && wt >= 9.0 / 16.0)) ? wt : 1.0;
+        double want = (!isfinite(wt) || wt <= 0.0 || wt > 16.0) ? 0.9 : wt;
         eqd(os.shape, want);
         eval_device_shape(2560, 1600);
         eqf(atomic_load_explicit(&g_shape, memory_order_relaxed), (float)want);
@@ -184,13 +184,13 @@ int main(int argc, char **argv) {
     eqd(os.shape, 0.75); eqd(os.vw, 2048.0); eqd(os.vh, 1536.0);
     output_scale(1440, 1440, true, 1.0, 10.0, &os);
     eqd(os.shape, 0.5625); eqd(os.vw, 1440.0); eqd(os.vh, 1440.0);
-    /* Portrait rejected (letterboxed 16:9) */
+    /* Portrait fills the drawable with Unlocked. */
     output_scale(1080, 2400, true, 1.0, 10.0, &os);
-    eqd(os.shape, 1.0); eqd(os.vw, 1080.0); eqd(os.vh, 607.5);
+    eqd(os.shape, 0.253125); eqd(os.vw, 1080.0); eqd(os.vh, 2400.0);
     output_scale(1812, 2176, true, 1.0, 10.0, &os);
-    eqd(os.shape, 1.0);
+    eqd(os.shape, 1812.0 / 2176.0 * 9.0 / 16.0);
     output_scale(900, 1000, true, 1.0, 10.0, &os);
-    eqd(os.shape, 1.0);
+    eqd(os.shape, 0.50625);
     /* Invalid extents (dh == 0, negative dw/dh, NaN) never produce NaN/Inf */
     output_scale(1920, 0, true, 1.0, 10.0, &os);
     assert(isfinite(os.sx) && isfinite(os.sy) && isfinite(os.scene_sx));
@@ -205,11 +205,11 @@ int main(int argc, char **argv) {
     /* Original rejected */
     output_scale(2560, 1600, false, 1.0, 10.0, &os);
     eqd(os.shape, 1.0); eqd(os.vw, 2560.0); eqd(os.vh, 1440.0); eqd(os.vx, 0.0); eqd(os.vy, 80.0);
-    /* device.c deadband [0.995, 1.005] and portrait guard */
+    /* device.c follows output_scale exactly, including near 16:9 and portrait. */
     unsetenv("LARECOMP_WIDE_TEST");
-    eval_device_shape(1916, 1080); eqf(atomic_load_explicit(&g_shape, memory_order_relaxed), 1.0f);  /* 0.9979 -> 1.0 */
-    eval_device_shape(1928, 1080); eqf(atomic_load_explicit(&g_shape, memory_order_relaxed), 1.0f);  /* 1.0042 -> 1.0 */
-    eval_device_shape(1080, 1920); eqf(atomic_load_explicit(&g_shape, memory_order_relaxed), 1.0f);  /* portrait -> 1.0 */
+    eval_device_shape(1916, 1080); eqf(atomic_load_explicit(&g_shape, memory_order_relaxed), 1916.0f / 1080.0f * 9.0f / 16.0f);
+    eval_device_shape(1928, 1080); eqf(atomic_load_explicit(&g_shape, memory_order_relaxed), 1928.0f / 1080.0f * 9.0f / 16.0f);
+    eval_device_shape(1080, 1920); eqf(atomic_load_explicit(&g_shape, memory_order_relaxed), 1080.0f / 1920.0f * 9.0f / 16.0f);
     eval_device_shape(1440, 1440); eqf(atomic_load_explicit(&g_shape, memory_order_relaxed), 0.5625f);
     eval_device_shape(2560, 1600); eqf(atomic_load_explicit(&g_shape, memory_order_relaxed), 0.9f);
 
@@ -334,14 +334,14 @@ int main(int argc, char **argv) {
     eqf(copy_p[fvi], zoom_fovy);
     eqf(copy_p[ti], want_zoom_tan);
 
-    /* Portrait shapes (< 9/16 = 0.5625) never reshape cameras; exact 0.5625 accepted */
+    /* Portrait shapes extend Vert+ below the square (9/16) boundary */
     for (int pi = 0; pi < 3; pi++) {
         float ps = pi == 0 ? 0.561f : pi == 1 ? 0.54f : 0.506f;
         boot(ps, ASPECT_UNLOCKED);
         proj[fvi] = orig_fovy; proj[ai] = base;
         rt_persp_update((uint64_t)(uintptr_t)proj);
-        eqf(proj[ai], base); eqf(proj[fvi], orig_fovy);
-        eqf(from_bits(rt_persp_aspect((uint64_t)(uintptr_t)proj)), base);
+        eqf(proj[ai], base * ps); eqf(proj[fvi], orig_fovy);
+        eqf(from_bits(rt_persp_aspect((uint64_t)(uintptr_t)proj)), base * ps);
     }
     boot(0.5625f, ASPECT_UNLOCKED);
     proj[fvi] = orig_fovy; proj[ai] = base;
@@ -440,13 +440,7 @@ int main(int argc, char **argv) {
     widescreen_talk_seen();  eqf(widescreen_hud_anchor(-574, 320), 0.0f); frame += 4;
     menu = true; eqf(widescreen_hud_anchor(-574, 320), 0.0f); menu = false; frame += 31; scene = frame;
 
-    /* LARECOMP_NO_SCOPE_BARS=1 keeps widescreen_cropped() false during scope */
-    setenv("LARECOMP_NO_SCOPE_BARS", "1", 1);
-    widescreen_scope_seen();
-    assert(!widescreen_cropped());
-    unsetenv("LARECOMP_NO_SCOPE_BARS");
-
-    /* present_crop: vertical letterbox on Title/Scope in 16:10 & 4:3; horizontal pillarbox in 20:9 */
+    /* Title bars are still supported; the scope fills the drawable. */
     float crop[4]; double vx, vy, vw, vh;
     vx = 0; vy = 0; vw = 2560; vh = 1600;
     assert(!widescreen_cropped());
@@ -463,10 +457,10 @@ int main(int argc, char **argv) {
     title = false;
     menu = true; assert(!widescreen_cropped()); menu = false; frame += 31; scene = frame;
     widescreen_scope_seen();
-    assert(widescreen_cropped());
+    assert(!widescreen_cropped());
     vx = 0; vy = 0; vw = 2048; vh = 1536;
     widescreen_present_crop(frame, 0.75, crop, &vx, &vy, &vw, &vh);
-    eqf(crop[1], 0.125f); eqf(crop[3], 0.75f); eqd(vy, 192.0); eqd(vh, 1152.0);
+    eqf(crop[1], 0.0f); eqf(crop[3], 1.0f); eqd(vy, 0.0); eqd(vh, 1536.0);
     frame += 4; scene = frame;
 
     /* 4. exec.c extracted narrow / guard-page / map / backdrop / scissor / ultrawide logic */
@@ -545,14 +539,14 @@ int main(int argc, char **argv) {
     assert(run_cbuf(f, sizeof f, &target)); eqf(copied[5], base);
     g_wide_backdrop = false; g_cur_fs_hash = 0;
 
-    /* 4f2. Title & Scope crop protection + Scope menu==false/cropped==false check + Loading bands */
+    /* 4f2. Title crop protection, scope outside the map path, and loading bands. */
     menu = false; title = true; frame += 31; scene = frame;
     init_f_defaults(f, 1.6f); f[16] = 0.75f; f[21] = 0.75f;
     f[132] = 1920; f[133] = 1080; f[134] = -960; f[135] = 540; g_cur_fs_hash = 0xd4fa32dabc35066cull;
     assert(!run_cbuf(f, sizeof f, &target));
     title = false;
 
-    /* Even with LARECOMP_NO_SCOPE_BARS (cropped==false), menu==false keeps 1280x608 0xe91b1fb6 out of map_open */
+    /* With the scope filling the drawable, menu==false keeps 1280x608 0xe91b1fb6 out of map_open */
     map_frame = 0;
     init_f_defaults(f, 1.6f); f[132] = 1280; f[133] = 608; f[134] = -640; f[135] = 304; g_cur_fs_hash = 0xe91b1fb6e1eb920bull;
     assert(!run_cbuf(f, sizeof f, &target));
@@ -700,6 +694,19 @@ int main(int argc, char **argv) {
     assert(!g_wide_backdrop);
     g_wide_backdrop = false;
 
+    /* A landscape HUD pane cached before rotation is fitted to the portrait band, not anchored to an edge. */
+    boot(0.9f, ASPECT_UNLOCKED);
+    g_widened = true; g_allowed = true;
+    widescreen_set_factor(0.4f); widescreen_set_shape(0.4f);
+    menu = false; frame += 31; scene = frame;
+    init_f_defaults(f, base * 0.9f); f[19] = -574.0f; f[23] = 320.0f;
+    assert(run_cbuf(f, sizeof f, &target));
+    eqf(copied[5], base * 0.4f); eqf(copied[23], 320.0f); eqf(f[5], base * 0.9f);
+    widescreen_set_factor(1.0f); widescreen_set_shape(1.0f);
+    assert(run_cbuf(f, sizeof f, &target));
+    eqf(copied[5], base); eqf(copied[23], 320.0f);
+    g_allowed = false;
+
     /* 5. rt_persp_fovy: Vert+ frustum FOV matches mFovyTan without mutating mAngle */
     {
         uint32_t orig_bits = 0;
@@ -737,6 +744,13 @@ int main(int argc, char **argv) {
             fp[ai] = base;
             eqf(from_bits(rt_persp_fovy((uint64_t)(uintptr_t)fp, orig_bits)), want_fovy);
         }
+
+        /* The portrait cap also governs frustum FOV, with no write to mAngle. */
+        boot(0.25f, ASPECT_UNLOCKED);
+        fp[ai] = base;
+        rt_persp_update((uint64_t)(uintptr_t)fp);
+        eqf(fp[fvi], orig_fovy);
+        eqf(from_bits(rt_persp_fovy((uint64_t)(uintptr_t)fp, orig_bits)), SCENE_MAX_FOVY_DEG * 0.0174532925f);
 
         /* Multiple PerspectiveProjection subclasses recorded simultaneously without clobbering */
         {
@@ -875,13 +889,13 @@ def main():
 
     out_scale_src = (ROOT / 'runtime/nvn/output_scale.c').read_text(encoding='utf-8')
     out_scale_src = re.sub(r'^#include "[^"]+"\s*$', '', out_scale_src, flags=re.M)
-    out_scale_src = 'typedef struct { double sx, sy, scene_sx, scene_sy, shape, vx, vy, vw, vh; } OutScale;\n' + out_scale_src
+    out_scale_header = (ROOT / 'runtime/nvn/output_scale.h').read_text(encoding='utf-8')
+    out_scale_src = out_scale_header.replace('#pragma once', '') + out_scale_src
 
     dev_src = (ROOT / 'runtime/nvn/vulkan/device.c').read_text(encoding='utf-8')
-    d_start = dev_src.index('        static bool wt_init;')
-    d_end = dev_src.index('        {\n            static double last_dw, last_dh;', d_start)
-    dev_guard = dev_src[d_start:d_end].replace('static bool wt_init;', 'bool wt_init = false;')
-    dev_func = f'static void eval_device_shape(double dw, double dh) {{\n{dev_guard}\n}}\n'
+    dev_guard = next(line for line in dev_src.splitlines() if 'widescreen_set_shape((float)os.' in line)
+    dev_func = (f'static void eval_device_shape(double dw, double dh) {{\n'
+                f'    OutScale os; output_scale(dw, dh, false, 0.0, -1.0, &os);\n{dev_guard}\n}}\n')
 
     ws_src = (ROOT / 'runtime/hle/widescreen.c').read_text(encoding='utf-8')
     ws_src = re.sub(r'^#include\s+[<"].+[>"]\s*$', '', ws_src, flags=re.M)
@@ -904,10 +918,9 @@ def main():
     vp_end = ex.index('    }\n    {   // camera-attached effects sized for 16:9', vp_start)
     viewport_block = ex[vp_start:vp_end]
 
-    cb_start = ex.index('        if (t0 && vk_texture_scale_group(t0) == RS_OUT && f[12] == 0 && f[13] == 0 && f[14] == -1.0f && f[1] == 0 && f[2] == 0 &&')
+    cb_start = ex.index('        extern bool widescreen_narrow_vert_plus(void);')
     cb_end = ex.index('\n    }\n#ifdef __ANDROID__', cb_start)
-    cb_block = ex[cb_start:cb_end]
-    cb_block = cb_block.replace('return ubo_span(c, size);', '{ ubo_span(c, size); return true; }')
+    cb_block = re.sub(r'return ubo_span\((\w+), size\);', r'{ ubo_span(\1, size); return true; }', ex[cb_start:cb_end])
 
     source = (
         PRELUDE
@@ -924,7 +937,7 @@ def main():
     )
 
     if args.negative_control == 'camera':
-        old = '((shape >= NARROW_MIN && shape < 0.999f) || shape > 1.001f)'
+        old = 'shape > 0.0f && shape != 1.0f'
         assert old in source
         source = source.replace(old, '(shape > 1.001f)', 1)
     elif args.negative_control == 'ui':
@@ -940,9 +953,9 @@ def main():
         assert old in source
         source = source.replace(old, 'if (vert_plus) { /* negative control */ }', 1)
     elif args.negative_control == 'center_map':
-        old = 'g_settings.center_world_map && wide < 0.999f'
+        old = 'g_settings.center_world_map && wide >= LANDSCAPE_MIN'
         assert old in source
-        source = source.replace(old, 'g_settings.center_world_map && wide < 0.5f', 1)
+        source = source.replace(old, 'g_settings.center_world_map && wide > 1.0f', 1)
     elif args.negative_control == 'crop':
         old = 'crop[3] = (float)shape, crop[1] = (1.0f - crop[3]) * 0.5f;'
         assert old in source
@@ -952,9 +965,9 @@ def main():
         assert old in source
         source = source.replace(old, 'bool top_band = false &&', 1)
     elif args.negative_control == 'crop_title':
-        old = 'scope || framepace_on_title()'
+        old = 'return framepace_on_title() ||'
         assert old in source
-        source = source.replace(old, 'scope', 1)
+        source = source.replace(old, 'return false ||', 1)
     elif args.negative_control == 'oob_guard':
         old = 'bool is_cover = !cropped && pane && tall_full_cover(f);'
         assert old in source
