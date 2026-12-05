@@ -13,6 +13,7 @@ static bool title, menu, touch;
 static uint64_t frame = 100, scene = 100;
 bool framepace_on_title(void) { return title; }
 bool framepace_in_menu(void) { return menu; }
+bool framepace_menu_screens_only(void) { return false; }  // (an item popup: not tested here)
 bool framepace_on(void) { return true; }
 int framepace_target(void) { return 30; }
 uint64_t renderer_present_count(void) { return frame; }

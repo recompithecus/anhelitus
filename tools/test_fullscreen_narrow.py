@@ -26,7 +26,7 @@ PRELUDE = r'''
 #include <sys/mman.h>
 #include <unistd.h>
 
-#define ENV(s) (getenv(s) != NULL)
+#define ENV(s) getenv(s)  // (as runtime/hle.h: const char * or NULL)
 #define LOG(...) ((void)(0 && printf(__VA_ARGS__)))
 #define RT_ON_RESET(name) static void name(void)
 
@@ -41,6 +41,7 @@ static uint64_t frame = 100, scene = 100;
 
 bool framepace_on_title(void) { return title; }
 bool framepace_in_menu(void) { return menu; }
+bool framepace_menu_screens_only(void) { return false; }  // (an item popup: not tested here)
 bool framepace_on(void) { return true; }
 int framepace_target(void) { return 30; }
 int fps_mode_now(void) { return 1; }
@@ -664,11 +665,15 @@ int main(int argc, char **argv) {
     assert(run_cbuf(f, sizeof f, &target));
     eqf(copied[19], -574.0f - 160.0f);
     menu = true; widescreen_map_seen();
-    g_settings.center_world_map = true; assert(!widescreen_cropped());
+    g_settings.center_world_map = false; assert(!widescreen_cropped());
     target.width = 1920; target.height = 1080; pass_w = 2400; pass_h = 1080; vp_sx = 1.25f; vp_sy = 1.0f; vp_ox = 0; vp_oy = 0;
     st.scissor[0][0] = 160; st.scissor[0][1] = 100; st.scissor[0][2] = 1600; st.scissor[0][3] = 880;
     sr = run_scissor_blocks();
     assert(sr.offset.x == 200 && sr.extent.width == 2000);
+    /* Center world map at 16:9 on a wide screen (#620): cropped to the middle 16:9 part, its clips not spread */
+    g_settings.center_world_map = true; assert(widescreen_cropped());
+    sr = run_scissor_blocks();
+    assert(sr.extent.width < 2000);
     g_settings.center_world_map = false;
 
     /* 4j. draw_() narrow tall_ui viewport bypass & g_wide_backdrop scale-divergence check */
@@ -953,9 +958,9 @@ def main():
         assert old in source
         source = source.replace(old, 'if (vert_plus) { /* negative control */ }', 1)
     elif args.negative_control == 'center_map':
-        old = 'g_settings.center_world_map && wide >= LANDSCAPE_MIN'
+        old = 'widescreen_center_map() && wide >= LANDSCAPE_MIN'
         assert old in source
-        source = source.replace(old, 'g_settings.center_world_map && wide > 1.0f', 1)
+        source = source.replace(old, 'widescreen_center_map() && wide > 1.0f', 1)
     elif args.negative_control == 'crop':
         old = 'crop[3] = (float)shape, crop[1] = (1.0f - crop[3]) * 0.5f;'
         assert old in source
