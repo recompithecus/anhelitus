@@ -14,7 +14,7 @@ O projeto parte do motor do **[LAS Recomp](https://github.com/peiikai/LASRecomp)
 > [!WARNING]
 > **Beta.** Testado principalmente em um celular (POCO F7 Ultra, Adreno 830, driver Mesa Turnip). O desempenho e a
 > compatibilidade variam entre aparelhos; espere bugs, sobretudo em GPUs ainda não testadas fisicamente. Veja as
-> [notas da 0.6.0-beta](https://github.com/mamcjr/BOTWRecompAndroid/releases/tag/v0.6.0-beta) e as
+> [notas da 0.6.4-beta](https://github.com/mamcjr/BOTWRecompAndroid/releases/tag/v0.6.4-beta) e as
 > [notas de desenvolvimento](docs/BOTW-PORT.md).
 
 ## Plataforma suportada
@@ -122,6 +122,24 @@ Windows, Linux e macOS podem continuar sendo usados como ambientes de desenvolvi
   port do SavageWind-Coop). Menus e tela inicial novos; câmera direta e botão do mapa nos controles touch (#623,
   #629); Mali: acertos do cache resolvidos na hora no r49+ (PR #529). O código do jogo precisa ser compilado de novo
   uma vez.
+- **0.6.1:** co-op com PC: **Jogar com PC (Savage Wind Co-op 0.3.0)** entra ou cria uma sala para o Savage Wind
+  Co-op 0.3.0 no mesmo Wi-Fi (dois jogadores, cada um no próprio mundo); o passo a passo do co-op está neste README.
+- **0.6.2:** salas mistas de Android e PC para até quatro jogadores na versão 1.9.0 do jogo. Voz cifrada entre
+  Androids, com microfone aberto ou segurar para falar, moderação do anfitrião e volumes separados de música e efeitos.
+  Correção das listras ao abrir overlays no Turnip com Adreno 740 e One UI 9.
+- **0.6.3:** um mod cujo código próprio trava o jogo ao iniciar tem esse código desligado na próxima abertura, e a
+  tela inicial diz qual mod foi (#656). O jogo fica na memória enquanto o app está em segundo plano (um serviço em
+  primeiro plano, do BananaNative). Texturas BC3 e BC5 como ASTC nas GPUs sem BC (PR #579), leitura de um alvo
+  depois de um clear no mesmo passo pelo caminho de feedback (do PR #612) e duas opções da Mali, desligadas por
+  padrão (PRs #652, #653).
+- **0.6.4:** importar saves guarda as três últimas cópias dos saves de antes, e **Restaurar saves anteriores** os
+  traz de volta (#600). **Buscar controle**, em Configurações > Controles, diz se o Android vê o controle e se o jogo
+  o usa (#642). **Centralizar o mapa em 16:9** funciona também em telas mais largas que 16:9 (#620). As GPUs Huawei
+  Maleoon usam render passes clássicos no Automático, para o fechamento ao entrar no mundo (#240, #301). Um convite
+  do co-op colado pelo teclado do celular entra inteiro, e não 31 caracteres por vez (#666). Co-op: jogar com um PC
+  agora usa o Savage Wind Co-op 0.3.5. Os outros jogadores aparecem como setas no minimapa e no mapa (Opções > Co-op >
+  Jogadores no mapa). Um baú travado aberto para outro jogador é liberado depois de uns 20 s quando o item dele não
+  chega, e o baú de ferro de santuário não flutua mais ao ser liberado.
 - **Problemas conhecidos:** a grama baixa só aparece de perto; reflexos da água podem acompanhar a câmera; o fundo
   do menu de pausa pode ficar preto no driver padrão da Qualcomm; Link pode piscar no primeiro golpe no modo nativo;
   a chuva cai mais devagar que no console.
@@ -177,10 +195,76 @@ Desde a **0.2.12-beta**, enquanto você joga no mundo, os controles de toque mos
    **Configurações > Arquivos > Driver Vulkan**. Se o app informar que o driver Vulkan é antigo ao abrir, toque e
    segure o ícone do app e escolha **Escolher driver** antes de iniciar o jogo.
 
-Atualizar para a 0.6.0-beta exige compilar o código do jogo de novo uma vez (a tela inicial pede). Os shaders são
-compilados novamente uma vez, então os primeiros minutos podem ter travadinhas. Para relatar um problema, abra uma
+Ao atualizar de uma versão anterior à 0.6.0-beta, a tela inicial pede para compilar o código do jogo de novo uma vez.
+A atualização da 0.6.0-beta ou mais nova para a 0.6.4-beta reutiliza o código existente. Os shaders são compilados
+novamente uma vez, então os primeiros minutos podem ter travadinhas. Para relatar um problema, abra uma
 [issue](https://github.com/mamcjr/BOTWRecompAndroid/issues) com celular, GPU, driver, versão do jogo e um log de
 **Configurações > Arquivos > Salvar um arquivo de log**.
+
+## Co-op (experimental)
+
+Até 4 celulares na mesma Hyrule, sem servidor nosso: os celulares conversam direto entre si. **Só na versão 1.9.0 do
+jogo**, e os celulares podem usar a versão 0.6.0-beta ou mais recente. É um port do lado do jogo do
+[SavageWind-Coop](https://github.com/Jaumjvrs/SavageWind-Coop). Pode haver dessincronias.
+
+**Em cada celular, uma vez:**
+
+1. Abra **Configurações > Multijogador**, ligue **Ativar co-op** e reinicie o jogo.
+2. Na mesma página, escolha um **Apelido** e a **Cor do marcador**.
+
+**Mesmo Wi-Fi:**
+
+1. O anfitrião carrega o save, abre **Configurações > Multijogador** e, em **Criar uma sala**, toca em **Criar sala**
+   (deixe o **Código da sala** vazio para gerar um código). O botão só fica ativo depois que um save é carregado.
+2. Os outros também carregam um save, abrem a mesma página, acham a sala em **Salas nesta rede** e tocam em
+   **Entrar**. Se a lista ficar vazia, digite o endereço do anfitrião em **Entrar em uma sala > Endereço ou link** e
+   toque em **Entrar na sala**.
+
+**Pela internet:**
+
+1. O anfitrião cria a sala **com um Código da sala**.
+2. Na sala, em **Jogar pela internet**, o anfitrião toca em **Gerar código de convite**, depois em **Copiar código de
+   convite**, e manda o código para os amigos. O código contém o IP do anfitrião: mande só para quem você conhece.
+3. Cada amigo copia o código, toca em **Colar convite** em **Entrar em uma sala** e depois em **Entrar na sala**.
+4. Se não conectar, o amigo toca em **Copiar código de resposta** e manda esse código de volta; o anfitrião toca em
+   **Colar código de resposta**. Se o app avisar que uma conexão direta provavelmente não funciona nessa rede, use o
+   [Tailscale](https://tailscale.com/) em todos os celulares (a sala mostra o **Endereço da VPN (Tailscale)** para
+   entrar) ou o mesmo Wi-Fi. Endereços IPv6 também funcionam.
+5. O uso de dados móveis é de cerca de 0,3 a 1 GB por hora em cada celular.
+
+**Mundo de quem:** depois de conectar, o convidado escolhe **Entrar no mundo do anfitrião** (jogar no mundo do
+anfitrião com o próprio Link: corações, vigor, itens e armaduras; o que o Link dele ganhar volta para o save dele ao
+sair, e o progresso do mundo fica com o anfitrião) ou **Só conectar** (cada um no próprio mundo, vendo os outros). O
+save do convidado nunca é alterado enquanto ele está no mundo do anfitrião.
+
+**Compartilhado:** os outros Links com equipamento e animações, inimigos (dano exato), baús, itens e progresso, hora e
+clima, lua de sangue, cavalos, runas, flechas, fogo e grama, NPCs, as Feras Divinas e o castelo, labirintos de
+giroscópio e raios.
+
+**Com um PC:** até quatro jogadores no mesmo Wi-Fi com a versão 1.9.0 do jogo em todos os aparelhos.
+No PC, use [Savage Wind](https://github.com/Revivedx/SavageWindRecomp) 0.7.0-beta.1 com
+[SavageWind-Coop](https://github.com/Jaumjvrs/SavageWind-Coop) 0.3.5 (a 0.3.0 e a 0.3.4 não conectam mais).
+
+1. **Celular hospeda:** carregue um save, abra **Configurações > Multijogador > Criar sala** e use o endereço e o código
+   exibidos para entrar pelo menu Co-op do PC. Se deixar o campo vazio, o app gera um código. Celulares entram pela
+   lista de salas ou pelo endereço. Só um anfitrião Android com esta atualização aceita PCs na mesma sala que celulares.
+2. **PC hospeda:** no celular, abra **Jogar com um PC**, preencha o endereço IPv4 e o código exibidos no PC e use
+   **Entrar na sala do PC**. Repita em cada celular que quiser entrar.
+
+Enquanto houver PC na sala, cada jogador permanece no próprio mundo. O co-op sincroniza jogadores e eventos
+compatíveis, como dano e inimigos. Para PCs, use endereço IPv4 e código manualmente.
+
+Se algo der errado, abra uma [issue](https://github.com/mamcjr/BOTWRecompAndroid/issues) com o log de **cada** celular
+(**Configurações > Arquivos > Salvar um arquivo de log**).
+
+### Voz da sala no Android (experimental)
+
+Em **Áudio → Chat por voz**, escolha se você quer ouvir automaticamente ao entrar e ajuste o volume dos outros jogadores. O microfone começa desligado. Na lista de **Jogadores**, ao lado do ping, toque no microfone da sua linha para ativá-lo. Em **Áudio → Modo do microfone**, escolha **Segurar para falar** ou **Microfone aberto**. O botão touch fica ao lado do analógico de movimento. Segure-o no primeiro modo ou toque para silenciar e reativar no modo aberto. O alto-falante controla a voz só para você. O anfitrião pode silenciar o microfone de um convidado para a sala e usar o **X** para removê-lo.
+
+Em salas Android com código, o canal cifrado é negociado automaticamente usando o código que o jogo já usa para entrar. O anfitrião pode desligar a voz sem encerrar a partida. O PC pode continuar na partida mista, com voz entre os Androids. A compilação usa o Opus instalado por `android/deps/build_deps.sh`.
+
+O app ativa a supressão de ruído do Android quando o aparelho oferece esse efeito. Em **Áudio**, os controles
+**Música** e **Efeitos sonoros** entram em vigor ao reiniciar o jogo.
 
 ## Testando no Android (desenvolvedores)
 

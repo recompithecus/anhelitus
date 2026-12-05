@@ -14,7 +14,7 @@ It is built on the engine of **[LAS Recomp](https://github.com/peiikai/LASRecomp
 > [!WARNING]
 > **Beta.** Tested primarily on one phone (POCO F7 Ultra, Adreno 830, Mesa Turnip driver). Performance and compatibility
 > vary by device; expect bugs, especially on GPUs that have not been tested on physical hardware. See the
-> [0.6.0-beta release notes](https://github.com/mamcjr/BOTWRecompAndroid/releases/tag/v0.6.0-beta) and the
+> [0.6.4-beta release notes](https://github.com/mamcjr/BOTWRecompAndroid/releases/tag/v0.6.4-beta) and the
 > [development notes](docs/BOTW-PORT.md) (in Portuguese).
 
 ## Supported platform
@@ -116,6 +116,24 @@ Windows, Linux or macOS may still be used as development hosts with the Android 
   earned; shared enemies, chests, time and weather, Divine Beasts, lightning and more (a port of SavageWind-Coop). New
   menus and start screen; touch controls' direct camera and a map button (#623, #629); Mali: warm cache hits resolved
   inline on r49+ (PR #529). Game code must be built again once.
+- **0.6.1:** co-op with a PC: **Play with PC (Savage Wind Co-op 0.3.0)** joins or hosts a room for Savage Wind
+  Co-op 0.3.0 on the same Wi-Fi (two players, each in their own world); the co-op step by step is in this README.
+- **0.6.2:** mixed Android and PC rooms for up to four players with game version 1.9.0. Encrypted Android voice chat
+  with hold-to-talk and open mic, host moderation, and separate music and sound effects volume. Samsung One UI 9
+  overlay corruption fixed for Turnip on Adreno 740.
+- **0.6.3:** a mod whose own code hangs the game at start has that code turned off at the next start, and the
+  start screen says which mod it was (#656). The game stays in memory while the app is in the background (a
+  foreground service, from BananaNative). BC3 and BC5 textures as ASTC on GPUs without BC (PR #579), a draw-target
+  read after a clear in the same pass takes the feedback path (from PR #612), and two opt-in Mali options
+  (PRs #652, #653).
+- **0.6.4:** importing saves keeps the last three copies of the saves from before, and **Restore previous saves**
+  brings them back (#600). **Search for controller** in Settings > Controls says whether Android sees the controller
+  and whether the game uses it (#642). **Center world map at 16:9** works on screens wider than 16:9 too (#620).
+  Huawei Maleoon GPUs use classic render passes on Automatic, for the crash on entering the world (#240, #301).
+  A co-op invite pasted with the phone's keyboard comes in whole, not 31 characters at a time (#666).
+  Co-op: playing with a PC now uses Savage Wind Co-op 0.3.5. The other players show as arrows on the minimap and
+  the map (Options > Co-op > Players on the map). A chest locked open for another player is freed after about
+  20 s when their item never arrives, and a shrine's iron chest no longer floats up when it is freed.
 - **Known issues:** short grass appears only up close; water reflections can move with the camera; the pause menu
   background can be black on Qualcomm's stock driver; Link may flicker on the first hit in Native Mode; rain falls
   slower than on the console.
@@ -170,9 +188,74 @@ icons read from your game files. The game's menus keep the classic buttons.
    Files > Vulkan driver**. If the app reports that the Vulkan driver is too old at startup, long-press the app icon
    and choose **Choose driver** before launching the game.
 
-Updating to 0.6.0-beta requires building the game code again once (the start screen asks for it). Shaders compile
-again once, so the first minutes may stutter. To report a problem, open an [issue](https://github.com/mamcjr/BOTWRecompAndroid/issues) with
+If you update from a version before 0.6.0-beta, the start screen asks you to build the game code again once.
+Updating from 0.6.0-beta or newer to 0.6.4-beta reuses the existing game code. Shaders compile again once,
+so the first minutes may stutter. To report a problem, open an [issue](https://github.com/mamcjr/BOTWRecompAndroid/issues) with
 your phone, GPU, driver, game version and a log from **Settings > Files > Save a log file**.
+
+## Co-op (experimental)
+
+Up to 4 phones in one Hyrule, with no server of ours: the phones talk to each other directly. **Game version 1.9.0
+only**, and phones can use app version 0.6.0-beta or newer. It's a port of the game side of
+[SavageWind-Coop](https://github.com/Jaumjvrs/SavageWind-Coop). Expect some desyncs.
+
+**On every phone, once:**
+
+1. Open **Settings > Multiplayer**, turn on **Enable co-op** and restart the game.
+2. In the same page, pick a **Nickname** and a **Marker colour**.
+
+**Same Wi-Fi:**
+
+1. The host loads their save, opens **Settings > Multiplayer** and, under **Create a room**, presses **Create room**
+   (leave **Room code** blank to generate a code). The button stays off until a save is loaded.
+2. The others load a save too, open the same page, find the room under **Rooms on this network** and press **Join**.
+   If the list stays empty, type the host's address in **Join a room > Address or link** and press **Join room**.
+
+**Over the internet:**
+
+1. The host creates the room **with a Room code**.
+2. In the room, under **Play over the internet**, the host presses **Get invite code**, then **Copy invite code**, and
+   sends the code to the friends. The code contains the host's IP address: send it only to people you know.
+3. Each friend copies the code, presses **Paste invite** in **Join a room**, and then **Join room**.
+4. If it doesn't connect, the friend presses **Copy reply code** and sends that code back; the host presses **Paste
+   reply code**. If the app says a direct connection probably won't work on the network, use
+   [Tailscale](https://tailscale.com/) on every phone (the room shows the **VPN address (Tailscale)** to join) or the
+   same Wi-Fi. IPv6 addresses work too.
+5. Mobile data use is roughly 0.3 to 1 GB per hour on each phone.
+
+**Whose world:** once connected, a guest chooses **Enter the host's world** (play in the host's world with their own
+Link: hearts, stamina, items and armor; what their Link earns goes back to their own save when they leave, and the
+world's progress stays with the host) or **Just connect** (everyone in their own world, seeing the others). The
+guest's save is never changed while they are in the host's world.
+
+**Shared:** the other Links with their gear and animations, enemies (exact damage), chests, items and progress, time
+and weather, blood moon, horses, runes, arrows, fire and grass, townspeople, the Divine Beasts and the castle, gyro
+mazes and lightning.
+
+**With a PC:** up to four players on the same Wi-Fi, using game version 1.9.0 on every device. On PC, use
+[Savage Wind](https://github.com/Revivedx/SavageWindRecomp) 0.7.0-beta.1 with
+[SavageWind-Coop](https://github.com/Jaumjvrs/SavageWind-Coop) 0.3.5 (0.3.0 and 0.3.4 no longer connect).
+
+1. **Phone hosts:** load a save, go to **Settings > Multiplayer > Create room**, then enter the displayed address and
+   room code in the PC's Co-op menu. Leave the field blank to generate a code. Phones can join from the room list or
+   by address. An Android host needs this update to accept PCs and phones in the same room.
+2. **PC hosts:** on each phone, go to **Play with a PC**, enter the IPv4 address and room code shown on the PC and
+   press **Join PC room**.
+
+When the room has a PC, everyone stays in their own world. Co-op synchronizes players and supported events,
+including enemy damage. PC connections use a manually entered IPv4 address and room code.
+
+If something goes wrong, open an [issue](https://github.com/mamcjr/BOTWRecompAndroid/issues) with the log of **every**
+phone (**Settings > Files > Save a log file**).
+
+### Room voice on Android (experimental)
+
+Under **Audio → Voice chat**, choose whether to listen automatically when joining and set the volume of other players. The microphone starts off. In **Players**, use the microphone icon by your ping to enable your mic. In **Audio → Microphone mode**, choose **Hold to talk** or **Open microphone**. The touch mic sits beside the movement stick. Hold it in the first mode or tap it to mute and unmute in open mode. The speaker icon changes what you hear. The host can mute a guest for the room or remove them with **X**.
+
+In Android rooms with a code, the encrypted channel is negotiated automatically using the code already used to join. The host can turn off room voice while the game continues. PCs can still play in mixed rooms, and voice stays between supported Android clients. Builds need Opus from `android/deps/build_deps.sh`.
+
+The app enables Android microphone noise suppression where available. Under **Audio**, the **Music** and
+**Sound effects** sliders apply when the game restarts.
 
 ## Testing on Android (developers)
 

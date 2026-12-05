@@ -83,6 +83,20 @@ void plat_vibrate(int amplitude, int ms) {
     (*env)->DeleteLocalRef(env, act);
 }
 
+// The game itself runs (true: after Play, before boot) or is back on the start screen / over (false): the activity's
+// GameKeepAlive foreground service follows (BOTWRecompAndroidActivity.gameRunning). From main().
+void plat_game_running(bool on) {
+    JNIEnv *env = (JNIEnv *)SDL_GetAndroidJNIEnv();
+    jobject act = (jobject)SDL_GetAndroidActivity();
+    if (!env || !act) return;
+    jclass c = (*env)->GetObjectClass(env, act);
+    jmethodID m = (*env)->GetStaticMethodID(env, c, "gameRunning", "(Z)V");
+    if (m) (*env)->CallStaticVoidMethod(env, c, m, (jboolean)on);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, c);
+    (*env)->DeleteLocalRef(env, act);
+}
+
 // Wi-Fi multicast lock (BOTWRecompAndroidActivity.setMulticastLock): needed to receive the co-op rooms' UDP broadcast
 // beacons (runtime/coop_net.c coop_net_discover, declared there). Any thread.
 void plat_multicast_lock(bool on) {
@@ -604,6 +618,8 @@ static bool driver_error_dialog(const char *text) {
 }
 
 void plat_fatal_notice(void) {
+    extern void vk_pass_ring_dump(void);
+    vk_pass_ring_dump();  // (the crashing thread's last passes, where kept: vulkan/rpcompat.c)
     fflush(stderr);
     char message[1400];
     snprintf(message, sizeof message, "BOTWRecompAndroid stopped because of an error.\n\n%s\n\n"
