@@ -18,6 +18,7 @@
 // 0x7001381c34: rt_aspect_bits) is some other cameras', not the main one's.
 // Loading screens keep 16:9 proportions via fitted layout scaling; title and scope use 16:9 crop with bars
 // (widescreen_present_crop).
+#include <float.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -30,7 +31,9 @@
 #include "../rt.h"
 #include "../settings.h"
 
-#define NARROW_MIN (9.0f / 16.0f)
+// Shapes are normalized to 16:9; 9/16 is a square drawable.
+#define LANDSCAPE_MIN (9.0f / 16.0f)
+#define SCENE_MAX_FOVY_DEG 100.0f
 
 static _Atomic float g_wide = 1.0f;   // the output's shape the renderers use: its aspect divided by 16:9 (1 = normal)
 static _Atomic float g_shape = 1.0f;  // the window's, whether widened or not (widescreen_set_shape: the cameras from the start)
@@ -38,16 +41,41 @@ static _Atomic float g_shape = 1.0f;  // the window's, whether widened or not (w
 static float load_wide(void) { return atomic_load_explicit(&g_wide, memory_order_relaxed); }
 static float load_shape(void) { return atomic_load_explicit(&g_shape, memory_order_relaxed); }
 
-void widescreen_set_factor(float f) { atomic_store_explicit(&g_wide, f, memory_order_relaxed); }
+enum { HUD_SHAPES = 16 };
+static _Atomic float hud_shapes[HUD_SHAPES];
+static _Atomic unsigned hud_shape_next;
+
+void widescreen_set_factor(float f) {
+    if (f != load_wide() && f != 1.0f) {
+        // Combined text matrices may scale their glyphs independently. Only treat their ratio as a
+        // cached projection when it matches a drawable shape we actually rendered this boot.
+        // Keep the first non-native shape for layouts copied at boot, plus recent shapes for later copies.
+        unsigned n = atomic_fetch_add_explicit(&hud_shape_next, 1, memory_order_relaxed);
+        unsigned i = n == 0 ? 0 : 1 + (n - 1) % (HUD_SHAPES - 1);
+        atomic_store_explicit(&hud_shapes[i], f, memory_order_relaxed);
+    }
+    atomic_store_explicit(&g_wide, f, memory_order_relaxed);
+}
 float widescreen_factor(void) { return load_wide(); }
 void widescreen_set_shape(float f) { atomic_store_explicit(&g_shape, f, memory_order_relaxed); }
 
 static bool hor_minus_env(void) { return ENV("LARECOMP_NARROW_HOR_MINUS"); }
 static bool shape_vert_plus(float shape) {
-    return isfinite(shape) && shape >= NARROW_MIN && shape < 0.999f && !hor_minus_env();
+    return isfinite(shape) && shape > 0.0f && shape < 1.0f &&
+           (shape < LANDSCAPE_MIN || !hor_minus_env());
 }
 static bool shape_reshaped(float shape) {
-    return isfinite(shape) && ((shape >= NARROW_MIN && shape < 0.999f) || shape > 1.001f);
+    return isfinite(shape) && shape > 0.0f && shape != 1.0f;
+}
+
+bool widescreen_portrait(float shape) { return shape > 0.0f && shape < LANDSCAPE_MIN; }
+
+static float narrow_half_fovy(float fovy, float shape, float far_z) {
+    float half = atanf(tanf(fovy * 0.5f) / shape);
+    // Cap the portrait scene camera, not the layout camera (far 10000), which needs exact Vert+.
+    float cap = widescreen_portrait(shape) && far_z == 25000.0f
+        ? SCENE_MAX_FOVY_DEG * (3.141592654f / 360.0f) : 1.49f;
+    return fminf(half, cap);
 }
 
 static bool frame_recent(uint64_t now, uint64_t seen, uint64_t max_age) {
@@ -123,6 +151,8 @@ static _Atomic uint64_t minimap_frame, talk_frame, band_frame, scope_frame, map_
 
 RT_ON_RESET(widescreen_reset) {
     atomic_store_explicit(&g_wide, 1.0f, memory_order_relaxed);
+    atomic_store_explicit(&hud_shape_next, 0, memory_order_relaxed);
+    for (int i = 0; i < HUD_SHAPES; i++) atomic_store_explicit(&hud_shapes[i], 0, memory_order_relaxed);
     atomic_store_explicit(&g_boot_aspect, -1, memory_order_release);
     atomic_store_explicit(&g_hooked, false, memory_order_release);
     atomic_store_explicit(&g_widened, false, memory_order_release);
@@ -265,12 +295,8 @@ void rt_persp_update(uint64_t proj) {
             pthread_mutex_unlock(&vert_mu);
             return;
         }
-        float tan_new = tanf(orig_fovy * 0.5f) / shape;
-        float half_new = atanf(tan_new);
-        if (half_new > 1.49f) {
-            half_new = 1.49f;
-            tan_new = tanf(half_new);
-        }
+        float half_new = narrow_half_fovy(orig_fovy, shape, p[1]);
+        float tan_new = tanf(half_new);
         float sin_new = sinf(half_new);
         float cos_new = cosf(half_new);
         float fovy_new = 2.0f * half_new;
@@ -355,9 +381,7 @@ uint32_t rt_persp_fovy(uint64_t proj, uint32_t orig_s0) {
     if (!isfinite(fovy) || fovy <= 0.01f || fovy >= 3.0f) return orig_s0;
     const float *p = (const float *)(uintptr_t)(proj + 0x98);  // near, far, fovy, sin, cos, tan, aspect
     if (is_16_9(p[6])) {
-        float half = atanf(tanf(fovy * 0.5f) / shape);
-        if (half > 1.49f) half = 1.49f;
-        fovy = 2.0f * half;
+        fovy = 2.0f * narrow_half_fovy(fovy, shape, p[1]);
     } else if (is_16_9(p[6] / shape) && isfinite(p[5]) && p[5] > 0.0f && fabsf(p[5] - tanf(fovy * 0.5f)) > 1e-4f) {
         float eff = 2.0f * atanf(p[5]);
         if (isfinite(eff) && eff > 0.01f && eff < 3.0f) fovy = eff;
@@ -374,6 +398,26 @@ static bool ui_centred_wide(float wide) {
            atomic_load_explicit(&g_widened, memory_order_acquire);
 }
 bool widescreen_ui_centred(void) { return ui_centred_wide(load_wide()); }
+
+// Resize the renderer's copy of cached HUD rows, including text origins, never the guest projection.
+// Unlike anchoring, rebasing must still run on a return to exactly 16:9.
+bool widescreen_ui_rebase(float *m, float to, bool text) {
+    if (!widescreen_allowed() || !atomic_load_explicit(&g_widened, memory_order_acquire) ||
+        m[0] <= 0 || m[5] == 0 || !isfinite(to)) return false;
+    float from = fabsf(m[5] / m[0]) / (16.0f / 9.0f);
+    if (from <= 0 || to <= 0 || !isfinite(from) || fabsf(from - to) <= 4 * FLT_EPSILON * fmaxf(from, to)) return false;
+    if (text && fabsf(from - 1.0f) > 4 * FLT_EPSILON) {
+        bool known = false;
+        for (int i = 0; i < HUD_SHAPES && !known; i++) {
+            float old = atomic_load_explicit(&hud_shapes[i], memory_order_relaxed);
+            known = fabsf(from - old) <= 4 * FLT_EPSILON * from;
+        }
+        if (!known) return false;
+    }
+    float x = fmaxf(from, 1.0f) / fmaxf(to, 1.0f), y = fminf(to, 1.0f) / fminf(from, 1.0f);
+    for (int i = 0; i < 4; i++) m[i] *= x, m[4 + i] *= y;
+    return true;
+}
 
 // The HUD out to the screen's edges: how far a pane of the game's 1280x720 layouts moves, from its centre x in
 // layout units (-640..640). The widened layout camera draws the layout in the middle 16:9 part; panes nearer its sides
@@ -475,7 +519,7 @@ void widescreen_band_seen(void) {
 static float hud_anchor_wide(float x, float y, float row, float wide) {
     extern uint64_t renderer_present_count(void);
     if (g_game_version < 182) return 0;  // (1.6.0: no menu detection, the HUD stays where the layout camera puts it)
-    if (!isfinite(wide) || wide < NARROW_MIN || wide >= 0.999f || !ui_centred_wide(wide) || !in_world()) return 0;
+    if (!isfinite(wide) || wide < LANDSCAPE_MIN || wide >= 1.0f || !ui_centred_wide(wide) || !in_world()) return 0;
     if (widescreen_in_menu()) return 0;
     uint64_t now = renderer_present_count();
     if (frame_recent(now, atomic_load_explicit(&band_frame, memory_order_acquire), 3)) return 0;
@@ -496,7 +540,7 @@ float widescreen_hud_anchor_text(float x, float y) { return hud_anchor_wide(x, y
 static float hud_shift_wide(float x, float y, float row, float wide) {
     extern uint64_t renderer_present_count(void);
     if (g_game_version < 182) return 0;  // (as hud_anchor_wide)
-    if (!ui_centred_wide(wide) || wide < 0.999f || widescreen_in_menu() || !in_world()) return 0;
+    if (!ui_centred_wide(wide) || wide < 1.0f || widescreen_in_menu() || !in_world()) return 0;
     uint64_t now = renderer_present_count();
     if (frame_recent(now, atomic_load_explicit(&band_frame, memory_order_acquire), 3)) return 0;
     // A talk's box on screen: nothing moves out. Its ends (+-284) and the name, and its answers (boxes at 450, texts from
@@ -528,7 +572,7 @@ bool widescreen_minimap_at(float w, float h, float *x, float *y, float *r) {
     bool centred = ui_centred_wide(wide);
     float k = h / 720.0f, lx = 515.0f + (centred ? hud_shift_wide(515.0f, -245.0f, -316.5f, wide) : 0),
           ly = -245.0f + 490.0f + hud_anchor_wide(515.0f, -245.0f, -316.5f, wide);
-    if (centred && isfinite(wide) && wide >= NARROW_MIN && wide < 0.999f)
+    if (centred && wide > 0.0f && wide < 1.0f)
         k *= wide;  // follow fitted width scaling on narrow screens
     *x = w * 0.5f + lx * k, *y = h * 0.5f - ly * k, *r = 105.0f * k;
     return true;
@@ -551,10 +595,11 @@ void widescreen_scene_ubo(const float *u, uint64_t size) { (void)u, (void)size; 
 
 // Presented part of the image (crop: uv origin and size) and its place in the window: the whole image. On the title
 // screen, in the middle 16:9 part of the window with bars (pillarboxed if wider, letterboxed if narrower): the image's
-// 16:9 part. Loading screens keep 16:9 proportions via layout scaling; the scope's view uses the same 16:9 crop with bars (#262, #349).
+// 16:9 part. Loading screens keep 16:9 proportions via layout scaling. The scope is gameplay: its frame no longer
+// causes bars, but its presence still disables perimeter HUD shifts.
 void widescreen_scope_seen(void) {
     extern uint64_t renderer_present_count(void);
-    if (!ENV("LARECOMP_NO_SCOPE_BARS") && !framepace_in_menu())
+    if (!framepace_in_menu())
         atomic_store_explicit(&scope_frame, renderer_present_count(), memory_order_release);
 }
 
@@ -568,7 +613,8 @@ void widescreen_map_seen(void) {
 bool widescreen_map_open(float wide) {
     extern uint64_t renderer_present_count(void);
     uint64_t seen = atomic_load_explicit(&map_frame, memory_order_acquire);
-    return shape_reshaped(wide) && frame_recent(renderer_present_count(), seen, 2) && widescreen_in_menu();
+    return shape_reshaped(wide) && !widescreen_portrait(wide) &&
+           frame_recent(renderer_present_count(), seen, 2) && widescreen_in_menu();
 }
 
 // "Center world map at 16:9" on a wide screen (g > 1): the map isn't stretched across the screen, the present crops the
@@ -578,7 +624,7 @@ bool widescreen_map_open(float wide) {
 bool widescreen_center_map(void) { return g_settings.center_world_map || ENV("LARECOMP_CENTER_WORLD_MAP"); }
 
 bool widescreen_map_centred(float wide) {
-    return widescreen_center_map() && wide > 1.001f && widescreen_map_open(wide);
+    return widescreen_center_map() && wide > 1.0f && widescreen_map_open(wide);
 }
 
 // LARECOMP_LOG_MAP=1 (#620: the centred map not showing on a wide screen): once a second in a menu, the inputs of
@@ -598,12 +644,10 @@ static void log_map_inputs(float wide, bool cropped) {
 }
 
 bool widescreen_cropped(void) {
-    extern uint64_t renderer_present_count(void);
     if (!widescreen_allowed()) return false;
-    uint64_t sf = atomic_load_explicit(&scope_frame, memory_order_acquire);
-    bool scope = frame_recent(renderer_present_count(), sf, 3);
     float wide = load_wide();
-    bool r = scope || framepace_on_title() || (widescreen_center_map() && widescreen_map_open(wide));
+    // (no scope here: it is gameplay, shown full-window; portrait never centres the map - widescreen_map_open)
+    bool r = framepace_on_title() || (widescreen_center_map() && wide >= LANDSCAPE_MIN && widescreen_map_open(wide));
     log_map_inputs(wide, r);
     return r;
 }
@@ -611,12 +655,12 @@ bool widescreen_cropped(void) {
 void widescreen_present_crop(uint64_t frame, double shape, float crop[4], double *vx, double *vy, double *vw, double *vh) {
     (void)frame;
     crop[0] = crop[1] = 0, crop[2] = crop[3] = 1;
-    if (!isfinite(shape) || (shape >= 0.999 && shape <= 1.001) || !widescreen_cropped()) return;
-    if (shape > 1.001) {
+    if (!isfinite(shape) || shape <= 0 || shape == 1.0 || !widescreen_cropped()) return;
+    if (shape > 1.0) {
         crop[2] = (float)(1.0 / shape), crop[0] = (1.0f - crop[2]) * 0.5f;
         double w = *vw / shape;
         *vx += (*vw - w) * 0.5, *vw = w;
-    } else if (shape >= 9.0 / 16.0 && shape < 0.999) {
+    } else {
         crop[3] = (float)shape, crop[1] = (1.0f - crop[3]) * 0.5f;
         double h = *vh * shape;
         *vy += (*vh - h) * 0.5, *vh = h;

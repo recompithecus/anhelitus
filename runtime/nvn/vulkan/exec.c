@@ -3110,13 +3110,13 @@ static VkRect2D scissor_rect(void) {
             x += (int)lroundf(widescreen_hud_shift(((float)x + sw * 0.5f - t0->width * 0.5f) / k,
                                                    (t0->height * 0.5f - (y + sh * 0.5f)) / (t0->height / 720.0f)) * k);
             if (widescreen_map_open(g)) {  // (the map's clips spread out with its stretched terrain: width for wide, height for tall)
-                if (g > 1.001f) {
+                if (g > 1.0f) {
                     if (widescreen_map_centred(g)) {}  // (centred at 16:9: nothing spread)
                     else {
                     float c = (x + sw * 0.5f - t0->width * 0.5f) * g;
                     sw = (int)lroundf(sw * g), x = (int)lroundf(t0->width * 0.5f + c - sw * 0.5f);
                     }
-                } else if (g < 0.999f && !widescreen_center_map()) {
+                } else if (g < 1.0f && !widescreen_center_map()) {
                     float c = (y + sh * 0.5f - t0->height * 0.5f) / g;
                     sh = (int)lroundf(sh / g), y = (int)lroundf(t0->height * 0.5f + c - sh * 0.5f);
                 }
@@ -3148,7 +3148,7 @@ static VkRect2D scissor_rect(void) {
         extern float widescreen_factor(void);
         NvnTexture *t0 = st.rt.ncolor ? st.rt.color[0] : NULL;
         float g = widescreen_factor();
-        if (t0 && g_off_layout && g > 1.001f && widescreen_ui_centred() && widescreen_in_menu() && !widescreen_map_open(g) &&
+        if (t0 && g_off_layout && g > 1.0f && widescreen_ui_centred() && widescreen_in_menu() && !widescreen_map_open(g) &&
             vk_texture_scale_group(t0) == RS_OUT) {
             int b0 = (int)floorf(w * (1 - 1 / g) * 0.5f), b1 = w - b0;
             if (x < b0) { sw -= b0 - x; x = b0; }
@@ -5593,6 +5593,26 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
         extern bool widescreen_ui_centred(void);
         const float *f = (const float *)(uintptr_t)r.addr;
         NvnTexture *t0 = st.rt.ncolor ? st.rt.color[0] : NULL;
+        extern bool widescreen_narrow_vert_plus(void);
+        extern bool widescreen_portrait(float shape);
+        extern bool widescreen_ui_rebase(float *m, float to, bool text);
+        float g = widescreen_factor();
+        bool vert_plus = widescreen_narrow_vert_plus() && g < 1.0f;
+        bool portrait = widescreen_portrait(g);
+        VkSpan ui_copy = {0};
+        if (t0 && vk_texture_scale_group(t0) == RS_OUT && f[12] == 0 && f[13] == 0 && f[14] == -1.0f &&
+            f[1] == 0 && f[2] == 0 && f[0] > 0 && ((size >= 0x230 && f[15] == 0) || f[15] > 1.0f)) {
+            float matrix[16];
+            memcpy(matrix, f, sizeof matrix);
+            // Preserve the landscape path's fixed camera and its explicit Hor- mode. Portrait always fits the band.
+            bool fixed_narrow = g < 1.0f && !portrait &&
+                                fabsf(fabsf(f[5] / f[0]) / (16.0f / 9.0f) - 1.0f) < 0.000001f;
+            if (!fixed_narrow && (g >= 1.0f || vert_plus) && widescreen_ui_rebase(matrix, g, f[15] > 1.0f)) {
+                ui_copy = vk_transient_copy(f, size, 256);
+                memcpy(ui_copy.ptr, matrix, sizeof matrix);
+                f = (const float *)ui_copy.ptr;
+            }
+        }
         {   // LARECOMP_LOG_PANES=n (finding the HUD's pieces: widescreen.c widescreen_hud_top): every nth frame (1: 600th), the
             // layouts' panes (x, y in layout units) and texts (their matrix)
             static int lp = -1;
@@ -5618,10 +5638,12 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
             extern bool widescreen_in_menu(void);
             extern bool widescreen_cropped(void);
             bool centred = widescreen_ui_centred();
-            float g = centred ? widescreen_factor() : 1.0f, a = fabsf(f[5] / f[0]);
-            bool tall = centred && g >= 9.0f / 16.0f && g < 0.999f;
-            bool vert_plus = tall && widescreen_narrow_vert_plus();
-            bool adapted = fabsf(a - 16.0f / 9.0f * g) < 0.01f, fixed = fabsf(a - 16.0f / 9.0f) < 0.01f;
+            float a = fabsf(f[5] / f[0]);
+            bool tall = centred && g < 1.0f && !portrait;
+            // Close to native, a matrix can match both tolerances. Prefer the actual target, or it gets fitted twice.
+            float from_target = fabsf(a - 16.0f / 9.0f * g), from_native = fabsf(a - 16.0f / 9.0f);
+            bool adapted = from_target < 0.01f;
+            bool fixed = from_native < 0.01f && (!adapted || from_native < from_target);
             bool pane = size >= 0x230 && f[15] == 0 && (adapted || fixed);
             bool text = !pane && f[15] > 1.0f;
             float lx = pane ? f[19]
@@ -5646,12 +5668,22 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 static bool told;
                 if (!told && fabsf(ly) < 80.0f) told = true, LOG("[widescreen] a message box in the middle (y %.0f)\n", ly);
             }
-            if (tall) {
-                if (pane && g_cur_fs_hash == 0x3911f651724ed296ull && fabsf(lx) < 1.0f &&
-                    fabsf(fabsf(ly) - 304.0f) < 1.0f) {
-                    extern void widescreen_scope_seen(void);  // (the scope's frame bars: keep 16:9 crop with bars)
-                    widescreen_scope_seen();
+            if (pane && g_cur_fs_hash == 0x3911f651724ed296ull && fabsf(lx) < 1.0f &&
+                fabsf(fabsf(ly) - 304.0f) < 1.0f) {
+                extern void widescreen_scope_seen(void);
+                widescreen_scope_seen();  // suppress HUD anchoring, not full-window presentation
+            }
+            if (centred && portrait) {
+                // Portrait keeps the rebased 16:9 HUD band. Move only the minimap above touch controls.
+                float dy = pane || text ? widescreen_hud_top(lx, ly) : 0;
+                if (dy != 0) {
+                    VkSpan c = vk_transient_copy(f, size, 256);
+                    float *m = (float *)c.ptr;
+                    if (pane) m[23] += dy;
+                    else for (int i = 0; i < 4; i++) m[4 + i] += dy * g / 360.0f * m[12 + i];
+                    return ubo_span(c, size);
                 }
+            } else if (tall) {
                 if (pane && g_cur_fs_hash == 0xe91b1fb6e1eb920bull && full_width_pane(f) && widescreen_in_menu())
                     widescreen_map_seen();  // (the map's terrain)
                 bool cropped = widescreen_cropped();
@@ -5791,7 +5823,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 }
             }
         }
-        if (widescreen_ui_centred() && widescreen_factor() > 1.001f && t0 && vk_texture_scale_group(t0) == RS_OUT &&
+        if (widescreen_ui_centred() && widescreen_factor() > 1.0f && t0 && vk_texture_scale_group(t0) == RS_OUT &&
             f[12] == 0 && f[13] == 0 && f[14] == -1.0f && f[1] == 0 && f[2] == 0) {
             float g = widescreen_factor();
             extern bool framepace_in_menu(void);
@@ -5808,11 +5840,6 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                     LOG("[widescreen] full-width pane fs %016llx proj %.4f %.4f (want %.4f) x %.1f y %.1f%s\n",
                         (unsigned long long)g_cur_fs_hash, f[0], f[5], 16.0f / 9.0f * g, f[19], f[23],
                         g_cur_fs_hash == 0xe91b1fb6e1eb920bull ? " MAP TERRAIN" : "");
-            }
-            if (size >= 0x230 && f[15] == 0 && g_cur_fs_hash == 0x3911f651724ed296ull && fabsf(f[19]) < 1.0f &&
-                fabsf(fabsf(f[23]) - 304.0f) < 1.0f) {
-                extern void widescreen_scope_seen(void);  // (the scope's frame bars: the view keeps 16:9 with bars)
-                widescreen_scope_seen();
             }
             if (size >= 0x230 && f[15] == 0 && f[0] > 0 && fabsf(f[5] / f[0] - 16.0f / 9.0f * g) < 0.01f && g_wide_backdrop &&
                 fabsf(f[19]) < 1.0f && (g_cur_fs_hash == 0xd4fa32dabc35066cull || g_cur_fs_hash == 0xc94630386244616eull)) {
@@ -5860,7 +5887,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 if (fabsf(fabsf(f[5] / f[0]) - 16.0f / 9.0f) < 0.01f) for (int i = 0; i < 3; i++) m[i] /= g;  // (narrowed, its
                 else m[3] *= g;                                                                                // origin kept)
                 return ubo_span(c, size);
-            } else if (size >= 0x230 && f[15] == 0 && f[0] > 0 && g > 1.001f && fabsf(f[5] / f[0] - 16.0f / 9.0f) < 0.01f) {
+            } else if (size >= 0x230 && f[15] == 0 && f[0] > 0 && g > 1.0f && fabsf(f[5] / f[0] - 16.0f / 9.0f) < 0.01f) {
                 // A layout drawn through a camera of its own left at 16:9 - the inventory's cursor, the loading
                 // screens - would stretch across the wide image (the cursor g times farther from the middle than the
                 // rest): its projection's x row as the widened camera's, so it lands in the middle 16:9 part like the
@@ -5885,7 +5912,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                     ((float *)c.ptr)[19] += d;
                     return ubo_span(c, size);
                 }
-            } else if (f[15] > 1.0f && g > 1.001f && f[0] > 0 && fabsf(f[5] / f[0] - 16.0f / 9.0f) < 0.01f) {
+            } else if (f[15] > 1.0f && g > 1.0f && f[0] > 0 && fabsf(f[5] / f[0] - 16.0f / 9.0f) < 0.01f) {
                 // Text through a layout camera left at 16:9 (a loading screen's tip): its x row narrowed like the
                 // panes' projection above, or it sat apart from its box (2026-10-28)
                 VkSpan c = vk_transient_copy(f, size, 256);
@@ -5902,6 +5929,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
                 }
             }
         }
+        if (ui_copy.ptr) return ubo_span(ui_copy, size);
     }
 #ifdef __ANDROID__
     if (si->cbwin_mask >> k & 1u) {
@@ -9430,7 +9458,7 @@ static void draw_(CmdRec *r, bool indexed) {
         extern bool widescreen_ui_centred(void);
         extern float widescreen_factor(void);
         float wf = widescreen_ui_centred() ? widescreen_factor() : 1.0f;
-        bool tall_ui = wf >= 9.0f / 16.0f && wf < 0.999f &&
+        bool tall_ui = wf > 0.0f && wf < 1.0f &&
                        st.ubuf[0][0].addr && st.ubuf[0][0].size >= 64 &&
                        ((const float *)(uintptr_t)st.ubuf[0][0].addr)[12] == 0 &&
                        ((const float *)(uintptr_t)st.ubuf[0][0].addr)[13] == 0 &&
