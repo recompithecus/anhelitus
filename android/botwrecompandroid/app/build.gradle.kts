@@ -15,7 +15,8 @@ val releaseKey: File = File(System.getProperty("user.home"), ".botwrecompandroid
 android {
     namespace = "com.botwrecompandroid"
     compileSdk = 36
-    ndkVersion = "30.0.16248370"
+    ndkVersion = "30.0.15729638"
+    ndkPath = System.getenv("ANDROID_NDK")
 
     defaultConfig {
         applicationId = "com.botwrecomp.android"
