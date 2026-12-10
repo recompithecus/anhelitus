@@ -1,6 +1,7 @@
 // Vulkan device, window, swapchain and presentation (counterpart of the window/present half of metal.m).
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#include <ctype.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -8,6 +9,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __ANDROID__
+#include <pthread.h>
+#include <sys/resource.h>
 #include <android/native_window.h>
 #include <dlfcn.h>
 #include <sys/system_properties.h>
@@ -24,6 +27,8 @@
 #include "device_compat.h"
 #include "../output_scale.h"
 #include "../renderer.h"
+
+static size_t g_pcache_loaded_bytes;  // (the pipeline cache file read at start: the autosave's first size to grow from)
 
 VkG g_vk;
 static SDL_Window *window;
@@ -116,10 +121,12 @@ static bool has_ext(VkExtensionProperties *e, uint32_t n, const char *name) {
 //   OPT_EDS2    extended dynamic state 2 - depth bias and primitive restart as pipeline state (exec.c; Qualcomm's driver
 //               on Adreno 7xx)
 //   OPT_DEMOTE / OPT_TERM - only SPIR-V 1.6 (Vulkan 1.3) uses them; older SPIR-V's discard is OpKill (shaders.c)
-enum { OPT_NONE, OPT_DR, OPT_SYNC2, OPT_EDS, OPT_EDS2, OPT_DEMOTE, OPT_TERM, OPT_N };
+//   OPT_SBL     scalar block layout - no shader of ours needs it: guest blocks are std140 / std430 arrays of uvec4 and
+//               uint (maxwell/translate.c), the backend's own vec4s (shaders.c); frame generation is left off without it
+enum { OPT_NONE, OPT_DR, OPT_SYNC2, OPT_EDS, OPT_EDS2, OPT_DEMOTE, OPT_TERM, OPT_SBL, OPT_N };
 static const char *const OPT_WITHOUT[OPT_N] = {"", "render passes", "Vulkan 1.0 barriers", "states baked into pipelines",
                                                "depth bias and primitive restart in pipelines", "not needed below 1.3",
-                                               "not needed below 1.3"};
+                                               "not needed below 1.3", "not needed (no frame generation)"};
 static const struct { const char *name; uint32_t below; uint8_t optional; } COMPAT_EXT[] = {
     {VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME, VK_API_VERSION_1_3, OPT_DR},
     {VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME, VK_API_VERSION_1_2, OPT_DR},  // (dynamic rendering needs these two)
@@ -132,7 +139,7 @@ static const struct { const char *name; uint32_t below; uint8_t optional; } COMP
     {VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME, VK_API_VERSION_1_2},
     {VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, VK_API_VERSION_1_2},
     {VK_KHR_8BIT_STORAGE_EXTENSION_NAME, VK_API_VERSION_1_2},
-    {VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, VK_API_VERSION_1_2},
+    {VK_EXT_SCALAR_BLOCK_LAYOUT_EXTENSION_NAME, VK_API_VERSION_1_2, OPT_SBL},
     {VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME, VK_API_VERSION_1_2},
 };
 #define N_COMPAT_EXT (sizeof COMPAT_EXT / sizeof *COMPAT_EXT)
@@ -681,6 +688,7 @@ static void create_device(void) {
         // cut the rest off - Turnip forced to 1.2 answered terminate only, and setup stopped on extendedDynamicState).
         // Only the groups whose extensions are there.
         h12.pNext = NULL;
+        if (!cg[OPT_SBL]) q_b16.pNext = &q_b8;  // (no extension: its structure left out of the query)
         void *q = g_vk.api >= VK_API_VERSION_1_2 ? (void *)&h11 : (void *)&q_b16;
 #define QCHAIN(on, s) do { if (on) { (s).pNext = q; q = &(s); } } while (0)
         QCHAIN(dr_ext_ok, q_dr);
@@ -707,7 +715,7 @@ static void create_device(void) {
             h12.shaderInt8 = q_i8.shaderInt8;
             h12.storageBuffer8BitAccess = q_b8.storageBuffer8BitAccess;
             h12.uniformAndStorageBuffer8BitAccess = q_b8.uniformAndStorageBuffer8BitAccess;
-            h12.scalarBlockLayout = q_sbl.scalarBlockLayout;
+            h12.scalarBlockLayout = cg[OPT_SBL] && q_sbl.scalarBlockLayout;
             h12.samplerMirrorClampToEdge = VK_TRUE;  // (its extension has no feature bit: compat_ok found it)
         }
         LOG("[vk] compat features: eds %u eds2 %u dynamic-rendering %u sync2 %u demote %u terminate %u\n",
@@ -786,7 +794,7 @@ static void create_device(void) {
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                             .timelineSemaphore = VK_TRUE, .shaderInt8 = VK_TRUE, .samplerMirrorClampToEdge = VK_TRUE,
                                             .uniformAndStorageBuffer8BitAccess = VK_TRUE, .storageBuffer8BitAccess = VK_TRUE,
-                                            .scalarBlockLayout = VK_TRUE, .pNext = &f13};
+                                            .scalarBlockLayout = h12.scalarBlockLayout, .pNext = &f13};
     VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
                                             .storageBuffer16BitAccess = VK_TRUE, .pNext = &f12};
     VkPhysicalDeviceFaultFeaturesEXT ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, .deviceFault = VK_TRUE,
@@ -836,7 +844,8 @@ static void create_device(void) {
     VkPhysicalDeviceScalarBlockLayoutFeatures e_sbl = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES,
                                                        .scalarBlockLayout = VK_TRUE, .pNext = &e_b8};
     VkPhysicalDevice16BitStorageFeatures e_b16 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
-                                                  .storageBuffer16BitAccess = h11.storageBuffer16BitAccess, .pNext = &e_sbl};
+                                                  .storageBuffer16BitAccess = h11.storageBuffer16BitAccess,
+                                                  .pNext = h12.scalarBlockLayout ? (void *)&e_sbl : (void *)&e_b8};
     if (g_vk.api < VK_API_VERSION_1_3) {
         void *x = f13.pNext;  // (the 1.3 extensions' in use, ahead of the optional ones f13 led to)
 #define ECHAIN(on, s) do { if (on) { (s).pNext = x; x = &(s); } } while (0)
@@ -882,7 +891,9 @@ static void create_device(void) {
     b->shaderStorageImageWriteWithoutFormat = h->shaderStorageImageWriteWithoutFormat;
 #ifdef __ANDROID__
     if (g_vk.api >= VK_API_VERSION_1_2) f12.shaderFloat16 = h12.shaderFloat16;
-    g_vk.lsfg_features = g_vk.api >= VK_API_VERSION_1_2 && h12.shaderFloat16 && h->shaderStorageImageExtendedFormats &&
+    // (and scalar block layout: Lossless.dll's SPIR-V isn't ours to check, so without it no frame generation)
+    g_vk.lsfg_features = g_vk.api >= VK_API_VERSION_1_2 && h12.shaderFloat16 && h12.scalarBlockLayout &&
+                         h->shaderStorageImageExtendedFormats &&
                          h->shaderStorageImageWriteWithoutFormat;
 #endif
 #ifdef __ANDROID__
@@ -970,8 +981,13 @@ static void create_device(void) {
                                   .queueCount = 1, .pQueuePriorities = &prio};
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .queueCreateInfoCount = 1,
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
+#ifdef __ANDROID__
+    extern void vk_gpu_floor_before(bool turnip), vk_gpu_floor_after(void);  // (gpu_floor.c: Turnip's kernel contexts)
+    vk_gpu_floor_before(driver.driverID == VK_DRIVER_ID_MESA_TURNIP);
+#endif
     VK_CHECK(vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev));
 #ifdef __ANDROID__
+    vk_gpu_floor_after();
     volkLoadDevice(g_vk.dev);
     compat_aliases();
     if (g_vk.dyn_vi && !vkCmdSetVertexInputEXT) {
@@ -1045,6 +1061,7 @@ static void create_device(void) {
         pc.initialDataSize = 0;
         VK_CHECK(vkCreatePipelineCache(g_vk.dev, &pc, NULL, &g_vk.pcache));
     }
+    g_pcache_loaded_bytes = sz;
     free(data);
 }
 
@@ -1691,6 +1708,8 @@ void backend_present(NvnTexture *t);
 static void present_game_half(void) {
     extern void vk_pace_frame(void);
     vk_pace_frame();  // (exec.c: the game's 30 fps mode when frames don't fit 60)
+    extern void vk_gpu_floor_frame(uint64_t frame);  // (gpu_floor.c: the GPU clock floor's policy)
+    vk_gpu_floor_frame(renderer_present_count());
     extern void input_frame(uint64_t frame);
     input_frame(renderer_present_count());
     static long slow_ms = -1;
@@ -2388,6 +2407,48 @@ const char *vk_gpu_desc(void) {
     return s;
 }
 
+// For the performance overlay: a driver the user chose (files/drivers), not the system's, as its badge says it
+// ("TURNIP", "PANVK", "RADV"...; "" with the system driver), and *full as the detailed view's line says it ("Turnip
+// (Mesa)"). A Qualcomm or Arm build loaded the same way reads ADRENO / MALI; another, its driverName's first word.
+const char *vk_driver_badge(const char **full) {
+    static char b[16], f[48];
+    static bool done;
+    if (!done && g_vk.phys) {
+        done = true;
+        if (vk_driver_custom()) {
+            VkPhysicalDeviceDriverProperties d = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+            VkPhysicalDeviceProperties2 p = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d};
+            vkGetPhysicalDeviceProperties2(g_vk.phys, &p);
+            static const struct { VkDriverId id; const char *badge, *full; } known[] = {
+                {VK_DRIVER_ID_MESA_TURNIP, "TURNIP", "Turnip (Mesa)"},
+                {VK_DRIVER_ID_MESA_PANVK, "PANVK", "PanVK (Mesa)"},
+                {VK_DRIVER_ID_MESA_RADV, "RADV", "RADV (Mesa)"},
+                {VK_DRIVER_ID_MESA_NVK, "NVK", "NVK (Mesa)"},
+                {VK_DRIVER_ID_MESA_V3DV, "V3DV", "V3DV (Mesa)"},
+                {VK_DRIVER_ID_MESA_VENUS, "VENUS", "Venus (Mesa)"},
+                {VK_DRIVER_ID_MESA_LLVMPIPE, "LAVAPIPE", "Lavapipe (Mesa)"},
+                {VK_DRIVER_ID_QUALCOMM_PROPRIETARY, "ADRENO", "Qualcomm (custom)"},
+                {VK_DRIVER_ID_ARM_PROPRIETARY, "MALI", "Arm (custom)"},
+            };
+            for (size_t i = 0; i < sizeof known / sizeof *known && !b[0]; i++)
+                if (d.driverID == known[i].id) {
+                    snprintf(b, sizeof b, "%s", known[i].badge);
+                    snprintf(f, sizeof f, "%s", known[i].full);
+                }
+            if (!b[0]) {  // (another: its name's first word, "panfrost..." -> PANFROST)
+                int n = 0;
+                for (const char *c = d.driverName; *c && *c != ' ' && n < 10; c++)
+                    if (isalnum((unsigned char)*c)) b[n++] = (char)toupper((unsigned char)*c);
+                b[n] = 0;
+                if (!n) strcpy(b, "CUSTOM");
+                snprintf(f, sizeof f, "%.40s (custom)", d.driverName[0] ? d.driverName : "driver");
+            }
+        }
+    }
+    if (full) *full = f;
+    return b;
+}
+
 // The driver as it names itself, for the start screen's Vulkan driver section ("turnip Mesa driver - Mesa 26.3.0-devel
 // (git-a995eaeda4)"; Qualcomm's: its build and date): which build runs, whatever its package was called
 const char *vk_driver_desc(void) {
@@ -2496,6 +2557,81 @@ void vk_wait_ready(void) {
 }
 #endif
 
+#ifdef __ANDROID__
+// The pipeline cache to disk now and then while it grows. An app is killed rather than exited, so quick_exit_handler never
+// saves it (every start compiled every shader again: missing objects at first). The size query and the save (the driver
+// serializes the whole cache each time, 2-5 s for a cache of tens of MB) ran on this UI thread: the touch controls and the
+// window events stood still for that long, and the driver held its cache lock against the pipelines being made. They run on a
+// thread of their own at nice 10 now. A large cache (over LARECOMP_PCACHE_BIG_MB, 32) with only a little new in it waits
+// LARECOMP_PCACHE_SAVE_BIG_S (150 s, 0: no wait) between saves instead of rewriting all of it every 30 s for a few pipelines.
+// LARECOMP_PCACHE_SAVE_THREAD=0: on this thread as before. The line "[vk-cache] saved" gives the size and the ms it took.
+static pthread_mutex_t pcs_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t pcs_cond = PTHREAD_COND_INITIALIZER;
+static bool pcs_req, pcs_up;
+static size_t pcs_saved;      // (the cache's size at the last read or save)
+static uint64_t pcs_saved_ms;
+static unsigned pcs_big_mb(void) {
+    const char *e = getenv("LARECOMP_PCACHE_BIG_MB");
+    return e && *e ? (unsigned)strtoul(e, NULL, 10) : 32u;
+}
+static uint64_t pcs_big_wait_ms(void) {
+    const char *e = getenv("LARECOMP_PCACHE_SAVE_BIG_S");
+    return (e && *e ? (uint64_t)strtoull(e, NULL, 10) : 150ull) * 1000ull;
+}
+static void pcs_save_if_grown(void) {
+    if (!g_vk.dev || !g_vk.pcache) return;
+    uint64_t t0 = SDL_GetTicks();
+    size_t sz = 0;
+    if (vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, NULL) != VK_SUCCESS) return;
+    if (!pcs_saved) pcs_saved = g_pcache_loaded_bytes;
+    size_t grown = sz > pcs_saved ? sz - pcs_saved : 0;
+    if (grown <= 65536) return;
+    // (a large cache with little new in it: later, a rewrite is all of it)
+    if (pcs_saved_ms && sz >> 20 >= pcs_big_mb() && grown < (1u << 20) && t0 - pcs_saved_ms < pcs_big_wait_ms()) return;
+    vk_pipeline_cache_save();
+    pcs_saved = sz;
+    pcs_saved_ms = SDL_GetTicks();
+    LOG("[vk-cache] saved %zu KB (+%zu KB) in %llu ms (thread %d)\n", sz >> 10, grown >> 10,
+        (unsigned long long)(pcs_saved_ms - t0), (int)pcs_up);
+}
+static void *pcache_saver(void *a) {
+    (void)a;
+    setpriority(PRIO_PROCESS, (id_t)gettid(), 10);
+    for (;;) {
+        pthread_mutex_lock(&pcs_lock);
+        while (!pcs_req) pthread_cond_wait(&pcs_cond, &pcs_lock);
+        pcs_req = false;
+        pthread_mutex_unlock(&pcs_lock);
+        pcs_save_if_grown();
+    }
+    return NULL;
+}
+static void pcache_autosave_poll(void) {
+    static uint64_t last;
+    uint64_t now = SDL_GetTicks();
+    if (!g_vk.dev || !g_vk.pcache || now - last <= 30000) return;
+    last = now;
+    static int thread_ok = -1;
+    if (thread_ok < 0) {
+        const char *e = getenv("LARECOMP_PCACHE_SAVE_THREAD");
+        thread_ok = !(e && *e && atoi(e) == 0);
+        pthread_t t;
+        if (thread_ok && pthread_create(&t, NULL, pcache_saver, NULL) == 0) {
+            pthread_detach(t);
+            pcs_up = true;
+        }
+    }
+    if (pcs_up) {
+        pthread_mutex_lock(&pcs_lock);
+        pcs_req = true;
+        pthread_cond_signal(&pcs_cond);
+        pthread_mutex_unlock(&pcs_lock);
+    } else {
+        pcs_save_if_grown();
+    }
+}
+#endif
+
 int ui_run(void) {
     ui_window_init();
     atomic_store(&ui_ready, true);
@@ -2513,7 +2649,11 @@ int ui_run(void) {
         while (SDL_WaitEventTimeout(&e, 16)) {
 #endif
 #ifdef __ANDROID__
-            if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND && g_vk.dev) vk_pipeline_cache_save();  // (may not come back)
+            if (e.type == SDL_EVENT_WILL_ENTER_BACKGROUND && g_vk.dev) {
+                extern void vk_prewarm_flush_now(void);  // (exec.c, pipeline_prewarm.inc: the learned pipeline list, if it grew)
+                vk_prewarm_flush_now();
+                vk_pipeline_cache_save();  // (may not come back)
+            }
 #endif
             if (e.type == SDL_EVENT_QUIT) {
                 LOG("window closed\n");
@@ -2535,21 +2675,7 @@ int ui_run(void) {
         input_rumble_apply();
         menu_apply_window_requests(window);
 #ifdef __ANDROID__
-        {   // the pipeline cache to disk now and then while it grows: an app is killed rather than exited, so
-            // quick_exit_handler never saves it (every start compiled every shader again: missing objects at first)
-            static uint64_t last;
-            static size_t saved;
-            uint64_t now = SDL_GetTicks();
-            if (g_vk.dev && g_vk.pcache && now - last > 30000) {
-                last = now;
-                size_t sz = 0;
-                if (vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, NULL) == VK_SUCCESS && sz > saved + 65536) {
-                    vk_pipeline_cache_save();
-                    saved = sz;
-                    LOG("[vk] pipeline cache saved (%zu KB)\n", sz >> 10);
-                }
-            }
-        }
+        pcache_autosave_poll();  // (the pipeline cache to disk now and then while it grows: pcache_saver below)
 #endif
     }
 }

@@ -14,7 +14,7 @@ O projeto parte do motor do **[LAS Recomp](https://github.com/peiikai/LASRecomp)
 > [!WARNING]
 > **Beta.** Testado principalmente em um celular (POCO F7 Ultra, Adreno 830, driver Mesa Turnip). O desempenho e a
 > compatibilidade variam entre aparelhos; espere bugs, sobretudo em GPUs ainda não testadas fisicamente. Veja as
-> [notas da 0.6.4-beta](https://github.com/mamcjr/BOTWRecompAndroid/releases/tag/v0.6.4-beta) e as
+> [notas da 0.6.5-beta](https://github.com/mamcjr/BOTWRecompAndroid/releases/tag/v0.6.5-beta) e as
 > [notas de desenvolvimento](docs/BOTW-PORT.md).
 
 ## Plataforma suportada
@@ -140,6 +140,13 @@ Windows, Linux e macOS podem continuar sendo usados como ambientes de desenvolvi
   agora usa o Savage Wind Co-op 0.3.5. Os outros jogadores aparecem como setas no minimapa e no mapa (Opções > Co-op >
   Jogadores no mapa). Um baú travado aberto para outro jogador é liberado depois de uns 20 s quando o item dele não
   chega, e o baú de ferro de santuário não flutua mais ao ser liberado.
+- **0.6.5:** mods do BCML (.bnp, Switch) são importados pela página Mods e mesclados com os seus arquivos do jogo a
+  cada início (#695, #708). Arquivos do Wii U (Cemu) num mod ficam de fora, com um aviso (#693). Cada mod mostra a
+  sua posição na ordem e setas para subir e descer (#699, #709). Uma página de Cheats com 7 cheats prontos para a
+  1.9.0 e arquivos de cheat do Atmosphere (#692). Vídeo > Cor (saturação, contraste, brilho) (#694). Saves resistem a
+  uma queda no meio do salvamento (#697). Anti zona morta nos analógicos e controles que o SDL não reconhece (#698,
+  #370). A 1.6.0 preenche telas largas com a proporção Livre (#702). O overlay mostra o driver que você escolheu
+  (#710). Cada versão também traz um APK com o nome do AnTuTu (#696, #684).
 - **Problemas conhecidos:** a grama baixa só aparece de perto; reflexos da água podem acompanhar a câmera; o fundo
   do menu de pausa pode ficar preto no driver padrão da Qualcomm; Link pode piscar no primeiro golpe no modo nativo;
   a chuva cai mais devagar que no console.
@@ -185,6 +192,10 @@ Desde a **0.2.12-beta**, enquanto você joga no mundo, os controles de toque mos
 
 1. Baixe o APK em [Releases](https://github.com/mamcjr/BOTWRecompAndroid/releases) e instale (Android 11+, ARM64 e
    Vulkan). Tenha a sua própria pasta extraída com `exefs` e `romfs`.
+   Cada release também tem um APK `-antutu`: o mesmo app com o nome de pacote do AnTuTu (`com.antutu.ABenchMark`), já
+   que alguns sistemas mantêm o clock da GPU mais alto para um benchmark (45 -> 60 fps num POCO X8 Pro com HyperOS,
+   [#684](https://github.com/mamcjr/BOTWRecompAndroid/issues/684)). Ele é instalado como outro app, com arquivos do
+   jogo, saves e configurações próprios, e não pode ser instalado enquanto o AnTuTu de verdade estiver.
 2. Em **Arquivos do jogo**, escolha **Código do jogo**: **Nativo (experimental)** dispensa a compilação no celular;
    **Recompilado** compila uma vez. Em **Arquivos do jogo**, escolha **Copiar** ou **Usar no lugar** e selecione a pasta
    extraída. Usar no lugar pede acesso a todos os arquivos do Android; mantenha a pasta no mesmo local. Copiar exige
@@ -196,7 +207,7 @@ Desde a **0.2.12-beta**, enquanto você joga no mundo, os controles de toque mos
    segure o ícone do app e escolha **Escolher driver** antes de iniciar o jogo.
 
 Ao atualizar de uma versão anterior à 0.6.0-beta, a tela inicial pede para compilar o código do jogo de novo uma vez.
-A atualização da 0.6.0-beta ou mais nova para a 0.6.4-beta reutiliza o código existente. Os shaders são compilados
+A atualização para a 0.6.5-beta compila o código do jogo de novo uma vez no modo Recompilado (o modo Native não precisa). Os shaders são compilados
 novamente uma vez, então os primeiros minutos podem ter travadinhas. Para relatar um problema, abra uma
 [issue](https://github.com/mamcjr/BOTWRecompAndroid/issues) com celular, GPU, driver, versão do jogo e um log de
 **Configurações > Arquivos > Salvar um arquivo de log**.
@@ -271,11 +282,20 @@ O app ativa a supressão de ruído do Android quando o aparelho oferece esse efe
 Com o Android SDK / NDK, um celular no adb e o seu dump em `Dump/`:
 
 ```bash
-cd android/botwrecompandroid && ./gradlew assembleDebug    # o app
+cd android/botwrecompandroid && ./gradlew assembleStandardDebug    # o app
 android/build_gamelib.sh Dump/01007EF00011E000/exefs  # o código do jogo (cerca de uma hora)
 android/push_game.sh Dump/01007EF00011E000           # arquivos e código do jogo para o celular
 android/run_boot.sh 120                               # abre o jogo, log em android/out/boot.log
 ```
+
+O app tem dois flavors: `standard` (`com.botwrecomp.android`) e `antutu` (`com.antutu.ABenchMark`, versão com
+`-antutu`, #684). Os scripts `android/*.sh` aceitam `BOTW_PKG=com.antutu.ABenchMark` para o segundo.
+
+**Releases** levam os dois APKs. `./gradlew assembleRelease` gera os dois, assinados com a chave de
+`~/.botwrecompandroid/keystore.properties`: `app/build/outputs/apk/standard/release/app-standard-release.apk` como
+`BOTWRecompAndroid-<versão>.apk` e `app/build/outputs/apk/antutu/release/app-antutu-release.apk` como
+`BOTWRecompAndroid-<versão>-antutu.apk`. As notas dizem que o `-antutu` não pode ser instalado junto com o AnTuTu de
+verdade.
 
 ## Apoie o projeto
 
