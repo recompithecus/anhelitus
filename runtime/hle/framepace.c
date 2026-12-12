@@ -1,4 +1,4 @@
-// Frame rate for BOTW 1.8.2: 30, 60 or no limit (Video > Frame rate), and the game's clock the same at every one of
+// Frame rate for BOTW 1.8.2: 20 to 120, or no limit (Video > Frame rate), and the game's clock the same at every one of
 // them - from SavageWindRecomp (MIT, runtime/hle/framepace.c), which worked this out for its PC port of 1.8.2.
 //
 // How BOTW 1.8.2 keeps time (main module, canonical addresses):
@@ -136,9 +136,11 @@ const char *framepace_event_name(void) {
 // and ~40; held at 30 it runs steady, cooler and on less power. Android's own reading, once a second (platform/android.c
 // from BOTWRecompAndroidActivity.reportDeviceStats): thermal status SEVERE (3) or worse, or the headroom forecast 10 s
 // ahead at 1.0 or more (throttling ahead) -> 30 fps; back after 30 readings in a row below both (status under SEVERE,
-// headroom under 0.9), a gap of over 2 s between readings starting the count again. Only 60 and 40 / 45 fps modes:
+// headroom under 0.9), a gap of over 2 s between readings starting the count again. Only 60, 120 and 40 / 45 fps modes:
 // the others are 30 or less already, or the game's own choice. LARECOMP_THERMAL_CAP=1 / 0 over the setting.
-static volatile int g_thermal_hot;  // (1: capped now)
+// (2026-12-11) At 120 fps the step is two: 60 first, then 30 if the phone is still too hot a minute (60 readings) later -
+// 120 straight to 30 was a jump from the smoothest mode to the plainest for a phone a little hot.
+static volatile int g_thermal_hot;  // (1: capped now - 120 fps: to 60; 2: to 30)
 static int thermal_cap_on(void) {
     static int env = -2;
     if (env == -2) env = getenv("LARECOMP_THERMAL_CAP") ? atoi(getenv("LARECOMP_THERMAL_CAP")) != 0 : -1;
@@ -147,6 +149,7 @@ static int thermal_cap_on(void) {
 void framepace_thermal_sample(int thermal, float headroom) {
     static uint64_t last_ns;
     static int cool;  // readings in a row below both lines
+    static int still;  // hot readings in a row once capped (120 fps: 60 -> 30)
     uint64_t now = plat_now_ns();
     bool gap = last_ns && now - last_ns > 2000000000ull;
     last_ns = now;
@@ -165,25 +168,63 @@ void framepace_thermal_sample(int thermal, float headroom) {
     }
     bool hot = thermal >= 3 || headroom >= 1.0f;
     bool cold = thermal >= 0 && thermal < 3 && (headroom < 0 || headroom < 0.9f);
-    if (gap) cool = 0;
+    if (gap) cool = 0, still = 0;
     if (hot) {
         cool = 0;
         if (!g_thermal_hot) {
-            g_thermal_hot = 1;
-            LOG("[framepace] the phone is too hot (thermal status %d, headroom %.2f): 30 fps until it cools%s\n", thermal,
-                headroom, thermal_cap_on() ? "" : " (cap off in the settings: not applied)");
+            g_thermal_hot = 1, still = 0;
+            LOG("[framepace] the phone is too hot (thermal status %d, headroom %.2f): %d fps until it cools%s\n", thermal,
+                headroom, g_settings.fps_mode == 5 ? 60 : 30, thermal_cap_on() ? "" : " (cap off in the settings: not applied)");
+        } else if (g_thermal_hot == 1 && ++still >= 60) {
+            g_thermal_hot = 2;
+            if (g_settings.fps_mode == 5)
+                LOG("[framepace] still too hot at 60 (thermal status %d, headroom %.2f): 30 fps until it cools\n", thermal, headroom);
         }
     } else if (cold && g_thermal_hot && ++cool >= 30) {
-        g_thermal_hot = 0, cool = 0;
+        g_thermal_hot = 0, cool = 0, still = 0;
         LOG("[framepace] the phone has cooled (thermal status %d, headroom %.2f): the chosen frame rate again\n", thermal, headroom);
     }
 }
+// ---- 120 fps (Video > Frame rate 120, fps_mode 5): the clock below runs at any rate (SavageWindRecomp offers 90 and
+// 120 on the PC), so 120 is 60's way at half the period - the game's 60 fps branches (interval 1), the clock's ratio
+// 0.25, the menus, events and movies still at 30, the holds by the frame's length. Only where both hold: 1.8.2 or
+// 1.9.0 (1.0.0 and 1.6.0 have no 60 either: their menus, events and holds aren't found yet, PR #702) and a screen
+// that offers 110 Hz or more (BOTWRecompAndroidActivity.maxRefreshRate: the fastest mode at the current resolution;
+// the window then asks the system for 120, vulkan/device.c android_frame_rate). Elsewhere a 120 in the ini runs as 60.
+bool framepace_120_ok(void) {
+    if (g_game_version && g_game_version < 182) return false;
+#ifdef __ANDROID__
+    static float hz = -1;
+    static uint64_t next;
+    if (hz <= 0) {  // (0: not known yet - asked again a second later; a rate once known stays)
+        uint64_t now = plat_now_ns();
+        if (now >= next) {
+            extern float plat_max_refresh_hz(void);
+            next = now + 1000000000ull;
+            hz = plat_max_refresh_hz();
+            if (hz > 0) LOG("[framepace] the screen offers up to %.0f Hz: 120 fps %s\n", hz, hz >= 110 ? "offered" : "not offered");
+        }
+    }
+    return hz >= 110;
+#else
+    return true;
+#endif
+}
 int fps_mode_now(void) {
     int m = g_settings.fps_mode;
-    if (g_thermal_hot && (m == 2 || m == 4) && thermal_cap_on()) return 1;
+    if (m == 5 && !framepace_120_ok()) m = 2;
+    if (g_thermal_hot && (m == 2 || m == 4 || m == 5) && thermal_cap_on()) return m == 5 && g_thermal_hot == 1 ? 2 : 1;
     return m;
 }
-bool framepace_thermal_capped(void) { return g_thermal_hot && thermal_cap_on() && (g_settings.fps_mode == 2 || g_settings.fps_mode == 4); }
+int fps_mode_fps(void) {
+    extern int vk_between_fps(void);
+    int m = fps_mode_now();
+    return m == 1 ? 30 : m == 3 ? 20 : m == 4 ? vk_between_fps() : m == 5 ? 120 : 60;
+}
+bool framepace_thermal_capped(void) {
+    int m = g_settings.fps_mode;
+    return g_thermal_hot && thermal_cap_on() && (m == 2 || m == 4 || m == 5);
+}
 
 int framepace_target(void) {
     static int forced = -2, movie = -2, menu = -2, event = -2;
@@ -191,11 +232,10 @@ int framepace_target(void) {
     if (movie == -2) movie = env_int("LARECOMP_MOVIE_FPS", 30);
     if (menu == -2) menu = env_int("LARECOMP_MENU_FPS", 30);
     if (event == -2) event = env_int("LARECOMP_EVENT_FPS", -1);  // (-1: the setting - Cutscenes at 60 fps, else 30)
-    // (Video > Frame rate: 20, 30, 40 / 45, 60; Auto is 60 here - the clock follows whatever the frames really take.
+    // (Video > Frame rate: 20, 30, 40 / 45, 60, 120; Auto is 60 here - the clock follows whatever the frames really take.
     // 40 / 45: whichever the screen shows evenly, vulkan/device.c vk_between_fps - the game in its 60 fps way)
-    extern int vk_between_fps(void);
-    int fps = forced >= 0 ? forced : fps_mode_now() == 1 ? 30 : fps_mode_now() == 3 ? 20
-            : fps_mode_now() == 4 ? vk_between_fps() : 60;
+    // (120: framepace_120_ok)
+    int fps = forced >= 0 ? forced : fps_mode_fps();
     if (movie > 0 && __atomic_load_n(&g_movie_playing, __ATOMIC_RELAXED) > 0 && (fps == 0 || fps > movie)) fps = movie;
     if (menu > 0 && (fps == 0 || fps > menu) && in_menu()) fps = menu;
     int ev = event >= 0 ? event : g_settings.event_fps_unlock ? 0 : 30;
@@ -382,7 +422,7 @@ void rt_vfr_update(uint64_t vfr) {
         // #374). Not in the 20 fps mode. LARECOMP_NO_INTERVAL_ESCAPE=1: as before.
         static int fits;
         bool can = (iv == 3 && fps_mode_now() != 3 && w > 0 && w < 26.0) ||
-                   (iv == 2 && fps_mode_now() == 2 && w > 0 && w < 13.0);
+                   (iv == 2 && (fps_mode_now() == 2 || fps_mode_now() == 5) && w > 0 && w < 13.0);
         fits = can ? fits + 1 : 0;
         if (fits > 60) iv--, slow = iv == 1 ? 0.5f : 1.0f, fits = 0;
     }
@@ -411,6 +451,21 @@ void rt_vfr_update(uint64_t vfr) {
             LOG("[framepace] 20 fps for %.0f s, work %.1f ms%s: trying 30 again\n", (now - at3_since) / 1e9, w, clk);
             iv = 2, slow = 1.0f, tried_at = now, at3_since = 0;
         }
+    }
+    {   // (2026-12-12, #678) No change of interval inside an event (1.8.2 / 1.9.0): two players' game stopped in Master
+        // Kohga's dialogue with the interval going 2 -> 3 -> 2 dozens of times (20 fps, a try at 30, back to 20); a third
+        // went through on the AnTuTu-named APK, faster, with two changes. The event keeps the interval it began with
+        // (frames slower than it: slow motion there, as at a fixed 30). LARECOMP_EVENT_INTERVAL_FREE=1: as before.
+        static int free_iv = -1;
+        static bool told;
+        if (free_iv < 0) free_iv = env_int("LARECOMP_EVENT_INTERVAL_FREE", 0);
+        bool ev = !free_iv && g_game_version >= 182 && fps_mode_now() != 4 && g_vfr_iv && in_event();
+        if (ev && iv != g_vfr_iv) {
+            if (!told) LOG("[framepace] in an event: the interval stays %u (not %u) until it ends\n", g_vfr_iv, iv);
+            told = true;
+            iv = g_vfr_iv;
+        }
+        if (!ev) told = false;
     }
     VF(float, vfr, VFR_RATIO) = ratio;
     VF(float, vfr, VFR_NEW_RATIO) = ratio;
