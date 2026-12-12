@@ -32,7 +32,7 @@ const char *settings_file(void) {
 Settings g_settings = {
     .aspect = ASPECT_UNLOCKED,
     .center_world_map = false,
-    .portrait = false,
+    .portrait = true,  // (this fork: upright by default; upstream PR keeps it off)
     .fullscreen = false,
     .color_saturation = 1.0f, .color_contrast = 1.0f, .color_brightness = 1.0f,
     .volume = 1.0f,

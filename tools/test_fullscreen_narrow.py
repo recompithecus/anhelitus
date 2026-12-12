@@ -484,11 +484,15 @@ int main(int argc, char **argv) {
     widescreen_talk_seen();  eqf(widescreen_hud_anchor(-574, 320), 0.0f); frame += 4;
     menu = true; eqf(widescreen_hud_anchor(-574, 320), 0.0f); menu = false; frame += 31; scene = frame;
 
-    /* LARECOMP_NO_SCOPE_BARS=1 keeps widescreen_cropped() false during scope */
-    setenv("LARECOMP_NO_SCOPE_BARS", "1", 1);
+    /* The scope has no bars by default (this fork) and with LARECOMP_NO_SCOPE_BARS=1; =0 brings them back */
     widescreen_scope_seen();
     assert(!widescreen_cropped());
+    setenv("LARECOMP_NO_SCOPE_BARS", "1", 1);
+    assert(!widescreen_cropped());
+    setenv("LARECOMP_NO_SCOPE_BARS", "0", 1);
+    assert(widescreen_cropped());
     unsetenv("LARECOMP_NO_SCOPE_BARS");
+    frame += 4; scene = frame;
 
     /* present_crop: vertical letterbox on Title/Scope in 16:10 & 4:3; horizontal pillarbox in 20:9 */
     float crop[4]; double vx, vy, vw, vh;
@@ -506,11 +510,13 @@ int main(int argc, char **argv) {
     eqf(crop[0], 0.1f); eqf(crop[2], 0.8f); eqf(crop[3], 1.0f); eqd(vx, 320.0); eqd(vw, 2560.0);
     title = false;
     menu = true; assert(!widescreen_cropped()); menu = false; frame += 31; scene = frame;
+    setenv("LARECOMP_NO_SCOPE_BARS", "0", 1);  /* (the scope's bars, back on) */
     widescreen_scope_seen();
     assert(widescreen_cropped());
     vx = 0; vy = 0; vw = 2048; vh = 1536;
     widescreen_present_crop(frame, 0.75, crop, &vx, &vy, &vw, &vh);
     eqf(crop[1], 0.125f); eqf(crop[3], 0.75f); eqd(vy, 192.0); eqd(vh, 1152.0);
+    unsetenv("LARECOMP_NO_SCOPE_BARS");
     frame += 4; scene = frame;
 
     /* 4. exec.c extracted narrow / guard-page / map / backdrop / scissor / ultrawide logic */
@@ -822,7 +828,7 @@ int main(int argc, char **argv) {
     assert(!widescreen_map_open(tall_g));
     g_settings.center_world_map = true; assert(!widescreen_cropped()); g_settings.center_world_map = false;
     g_cur_fs_hash = 0; menu = false; frame += 31; scene = frame;
-    /* title and scope: the 16:9 band with bars, as in narrow landscape (LARECOMP_NO_SCOPE_BARS still turns the scope's off) */
+    /* title, and the scope with LARECOMP_NO_SCOPE_BARS=0: the 16:9 band with bars, as in narrow landscape (the scope: none by default) */
     title = true; assert(widescreen_cropped());
     vx = 0; vy = 0; vw = 1080; vh = 1920 * 1.0;
     widescreen_present_crop(frame, 1080.0 / 1920.0 * 9.0 / 16.0, crop, &vx, &vy, &vw, &vh);
@@ -830,13 +836,13 @@ int main(int argc, char **argv) {
     title = false; frame += 31; scene = frame;
     init_f_defaults(f, base * tall_g); f[132] = 1280; f[133] = 608; f[134] = -640; f[135] = 304;
     f[19] = 0.0f; f[23] = 304.0f; g_cur_fs_hash = 0x3911f651724ed296ull;
+    setenv("LARECOMP_NO_SCOPE_BARS", "0", 1);
     run_cbuf(f, sizeof f, &target);
     assert(widescreen_cropped());
+    unsetenv("LARECOMP_NO_SCOPE_BARS");
     frame += 4; scene = frame;
-    setenv("LARECOMP_NO_SCOPE_BARS", "1", 1);
     run_cbuf(f, sizeof f, &target);
     assert(!widescreen_cropped());
-    unsetenv("LARECOMP_NO_SCOPE_BARS");
     g_cur_fs_hash = 0; frame += 4; scene = frame;
 
     /* 5. rt_persp_fovy: Vert+ frustum FOV matches mFovyTan without mutating mAngle */
@@ -1021,7 +1027,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--wsl', action='store_true')
     parser.add_argument('--negative-control', choices=['camera', 'ui', 'anchor', 'map', 'center_map', 'crop', 'band', 'crop_title', 'oob_guard', 'tall_ui', 'backdrop', 'fovy',
-                                                         'portrait_off', 'portrait_cap', 'portrait_hud', 'rebase', 'rebase_16_9'])
+                                                         'portrait_off', 'portrait_cap', 'portrait_hud', 'rebase', 'rebase_16_9', 'scope_bars', 'scope_anchor'])
     args = parser.parse_args()
 
     out_scale_src = (ROOT / 'runtime/nvn/output_scale.c').read_text(encoding='utf-8')
@@ -1141,6 +1147,14 @@ def main():
         old = '        if (!widescreen_portrait(to)) return false;'
         assert old in source
         source = source.replace(old, '        (void)0;', 1)
+    elif args.negative_control == 'scope_bars':
+        old = 'return v && strcmp(v, "0") == 0;'
+        assert old in source
+        source = source.replace(old, 'return !v || strcmp(v, "0") == 0;', 1)
+    elif args.negative_control == 'scope_anchor':
+        old = '    if (!framepace_in_menu())\n        atomic_store_explicit(&scope_frame,'
+        assert old in source
+        source = source.replace(old, '    if (scope_bars() && !framepace_in_menu())\n        atomic_store_explicit(&scope_frame,', 1)
 
     with tempfile.TemporaryDirectory(prefix='fullscreen-narrow-') as directory:
         binary = Path(directory) / 'test'
