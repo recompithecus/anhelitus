@@ -600,10 +600,17 @@ void widescreen_scene_ubo(const float *u, uint64_t size) { (void)u, (void)size; 
 
 // Presented part of the image (crop: uv origin and size) and its place in the window: the whole image. On the title
 // screen, in the middle 16:9 part of the window with bars (pillarboxed if wider, letterboxed if narrower): the image's
-// 16:9 part. Loading screens keep 16:9 proportions via layout scaling; the scope's view uses the same 16:9 crop with bars (#262, #349).
+// 16:9 part. Loading screens keep 16:9 proportions via layout scaling. The scope's view fills the window like the
+// rest of gameplay; LARECOMP_NO_SCOPE_BARS=0 gives it the title's 16:9 crop with bars again (#262, #349). (This fork:
+// no bars by default; upstream has bars unless LARECOMP_NO_SCOPE_BARS is set.) Either way the scope keeps the HUD
+// anchors off (hud_anchor_wide).
+static bool scope_bars(void) {
+    const char *v = ENV("LARECOMP_NO_SCOPE_BARS");
+    return v && strcmp(v, "0") == 0;
+}
 void widescreen_scope_seen(void) {
     extern uint64_t renderer_present_count(void);
-    if (!ENV("LARECOMP_NO_SCOPE_BARS") && !framepace_in_menu())
+    if (!framepace_in_menu())
         atomic_store_explicit(&scope_frame, renderer_present_count(), memory_order_release);
 }
 
@@ -651,7 +658,7 @@ bool widescreen_cropped(void) {
     extern uint64_t renderer_present_count(void);
     if (!widescreen_allowed()) return false;
     uint64_t sf = atomic_load_explicit(&scope_frame, memory_order_acquire);
-    bool scope = frame_recent(renderer_present_count(), sf, 3);
+    bool scope = scope_bars() && frame_recent(renderer_present_count(), sf, 3);
     float wide = load_wide();
     bool r = scope || framepace_on_title() || (widescreen_center_map() && widescreen_map_open(wide));
     log_map_inputs(wide, r);
