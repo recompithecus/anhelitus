@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 314 146" width="314" height="146">
+<defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="#161b22"/><stop offset="1" stop-color="#0d1117"/></linearGradient></defs>
+<rect width="314" height="146" rx="16" fill="url(#g)"/>
+<path d="M24 114H290" stroke="#30363d" stroke-width="3" stroke-linecap="round"/>
+<rect x="50" y="51" width="52" height="63" rx="5" fill="#cc8796" fill-opacity=".85"/>
+<rect x="55" y="59" width="42" height="4" rx="2" fill="#161b22" fill-opacity=".55"/>
+<path d="M90 51h12v12Z" fill="#161b22"/>
+<rect x="110" y="58" width="34" height="56" rx="5" fill="#ad9bc7" fill-opacity=".85"/>
+<rect x="115" y="66" width="24" height="4" rx="2" fill="#161b22" fill-opacity=".55"/>
+<rect x="152" y="44" width="52" height="70" rx="5" fill="#cc8796" fill-opacity=".85"/>
+<rect x="157" y="52" width="42" height="4" rx="2" fill="#161b22" fill-opacity=".55"/>
+<path d="M192 44h12v12Z" fill="#161b22"/>
+<rect x="212" y="55" width="52" height="59" rx="5" fill="#cc8796" fill-opacity=".85"/>
+<rect x="217" y="63" width="42" height="4" rx="2" fill="#161b22" fill-opacity=".55"/>
+<path d="M252 55h12v12Z" fill="#161b22"/>
+</svg>
