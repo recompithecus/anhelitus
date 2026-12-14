@@ -25,7 +25,7 @@
 //                (same area): the phone sets the flag, opens the chest and gets the items. -w and -p can be used together.
 //     -a FILE    records every reliable event the phone sends (any type) with its time; -b FILE plays them back as the bot's own,
 //                at the same pace, 5 s after it connected (a fresh start of the same save sees what it did done by the other)
-//   coop_bot ... -P: speaks a PC's Savage Wind Co-op 0.6 (protocol 125) exactly as the PC would, as a stand-in PC peer for a phone in
+//   coop_bot ... -P: speaks a PC's Savage Wind Co-op 0.6.3 (protocol 126) exactly as the PC would, as a stand-in PC peer for a phone in
 //     PC mode (tools/test_coop_pc_lan.sh): version 111, plain datagrams, held items with a rotation, the name packet's
 //     look nibble / enemy life / death mode / respawn / share options, event 39 = revive, events 40..43, 112-byte drops. Works as
 //     guest or with -H.
@@ -929,6 +929,8 @@ int main(int argc, char **argv) {
     }
     setenv("SAVAGEWIND_COOP_CODE", code, 1);
     mixed_fixture = getenv("COOP_BOT_MIXED_FIXTURE") != NULL;
+    // (ENEMYHP) COOP_BOT_ENEMYHP=N: as a host, N % more enemy life per extra player in its name packets (the phone guests apply it)
+    if (getenv("COOP_BOT_ENEMYHP")) coop_net_set_enemy_hp(atoi(getenv("COOP_BOT_ENEMYHP")));
     if (pc_bot) setenv("SAVAGEWIND_COOP_PC", "1", 1), setenv("SAVAGEWIND_COOP_PC_QUIRKS", "1", 1);
     setenv("SAVAGEWIND_COOP_NAME", name, 1);
     if (room) setenv("SAVAGEWIND_COOP_ROOM", room, 1);
