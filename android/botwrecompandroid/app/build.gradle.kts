@@ -22,7 +22,8 @@ val qnn: String = providers.gradleProperty("botwQnn").orElse(providers.environme
 android {
     namespace = "com.botwrecompandroid"
     compileSdk = 36
-    ndkVersion = "30.0.16248370"
+    ndkVersion = "30.0.15729638"
+    ndkPath = System.getenv("ANDROID_NDK")
 
     defaultConfig {
         applicationId = "com.botwrecomp.android"
